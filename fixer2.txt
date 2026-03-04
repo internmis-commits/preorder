@@ -1,0 +1,61 @@
+FULL SYSTEM SCAN, VERIFICATION, AND FIX INSTRUCTION
+
+Task:
+Scan the entire system and ensure that everything is functioning correctly.
+
+Instructions:
+
+Scan the Entire System
+
+Review all files, folders, scripts, and configurations in the system.
+
+Check backend, frontend, database connections, APIs, and dependencies.
+
+Analyze the System Structure
+
+Understand how all components interact.
+
+Identify the flow of data and processes between modules.
+
+Verify All Features and Processes
+
+Test every feature, function, and system process.
+
+Confirm that each function performs its intended behavior.
+
+Ensure all buttons, forms, actions, and workflows operate correctly.
+
+Check for Errors and Issues
+
+Detect syntax errors, logical errors, broken functions, or missing dependencies.
+
+Identify database issues, incorrect queries, or connection problems.
+
+Check for UI errors or elements that do not respond properly.
+
+Fix Detected Problems
+
+Correct all errors without breaking existing working features.
+
+Maintain compatibility with the current system environment.
+
+Ensure that fixes do not introduce new conflicts.
+
+Validate System Stability
+
+Re-test the system after fixes.
+
+Confirm that all modules work together without conflicts.
+
+Ensure the system runs smoothly from start to finish.
+
+Final Verification
+
+Ensure there are no remaining errors.
+
+Confirm that all processes and features work correctly and reliably.
+
+Ensure the codebase is clean, stable, and maintainable.
+
+Goal:
+Deliver a fully functioning system where all components, processes, and features work correctly without errors or conflicts.

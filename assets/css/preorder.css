@@ -1,0 +1,246 @@
+/**
+ * Burlington Pre-Order System — Custom Styles
+ * Phase 1: Static UI Structure
+ * 
+ * This file supplements the SB Admin template styles (styles.css)
+ * and Bootstrap 5.2.3 with project-specific styling.
+ */
+
+/* ============================================================
+   LOGIN PAGE
+   ============================================================ */
+.login-page {
+    min-height: 100vh;
+}
+
+.login-card {
+    max-width: 450px;
+    width: 100%;
+}
+
+.login-header {
+    background: linear-gradient(135deg, #0d6efd 0%, #0b5ed7 100%);
+    border-radius: .375rem .375rem 0 0;
+    padding: 2rem;
+    text-align: center;
+    color: #fff;
+}
+
+.login-header i {
+    font-size: 2.5rem;
+    margin-bottom: .5rem;
+    display: block;
+}
+
+/* ============================================================
+   SIDEBAR ENHANCEMENTS
+   ============================================================ */
+#layoutSidenav_nav .sb-sidenav {
+    transition: transform 0.25s ease;
+}
+
+.sb-sidenav .sb-sidenav-menu .nav .nav-link {
+    padding: .5rem 1rem;
+    font-size: .875rem;
+}
+
+.sb-sidenav .sb-sidenav-menu .nav .nav-link.active {
+    background-color: rgba(255, 255, 255, .1);
+    border-left: 3px solid #0d6efd;
+    font-weight: 600;
+}
+
+.sb-sidenav .sb-sidenav-menu .nav .nav-link:hover:not(.active) {
+    background-color: rgba(255, 255, 255, .05);
+}
+
+/* ============================================================
+   STAT CARDS
+   ============================================================ */
+.card.border-start {
+    border-left-width: 4px !important;
+}
+
+.card .opacity-50 {
+    opacity: .5;
+}
+
+/* ============================================================
+   TABLES
+   ============================================================ */
+.table th {
+    font-size: .8125rem;
+    text-transform: uppercase;
+    letter-spacing: .03em;
+    color: #6c757d;
+    font-weight: 600;
+}
+
+.table td {
+    vertical-align: middle;
+    font-size: .875rem;
+}
+
+.table tfoot td,
+.table tfoot th {
+    font-size: .875rem;
+}
+
+/* ============================================================
+   BADGES
+   ============================================================ */
+.badge {
+    font-weight: 500;
+    font-size: .75rem;
+    letter-spacing: .02em;
+    padding: .35em .65em;
+}
+
+/* ============================================================
+   ACTION BUTTONS IN TABLES
+   ============================================================ */
+.btn-sm {
+    font-size: .75rem;
+    padding: .25rem .5rem;
+}
+
+.table .btn-sm {
+    margin: 0 1px;
+}
+
+/* ============================================================
+   FORM ENHANCEMENTS
+   ============================================================ */
+.form-label.fw-bold {
+    font-size: .8125rem;
+    text-transform: uppercase;
+    letter-spacing: .03em;
+    color: #495057;
+}
+
+.form-select:focus,
+.form-control:focus {
+    border-color: #86b7fe;
+    box-shadow: 0 0 0 .2rem rgba(13, 110, 253, .15);
+}
+
+/* ============================================================
+   PRE-ORDER FORM SPECIFIC
+   ============================================================ */
+.order-item-row:hover {
+    background-color: rgba(13, 110, 253, .04);
+}
+
+.order-empty-state {
+    padding: 2rem;
+    text-align: center;
+    color: #adb5bd;
+}
+
+.order-empty-state i {
+    font-size: 3rem;
+    margin-bottom: 1rem;
+    display: block;
+}
+
+/* ============================================================
+   FULFILLMENT QUEUE
+   ============================================================ */
+.fulfillment-item {
+    transition: background-color 0.2s ease;
+}
+
+.fulfillment-item:hover {
+    background-color: rgba(0, 0, 0, .015);
+}
+
+.fulfillment-item.released {
+    opacity: .7;
+}
+
+/* ============================================================
+   PROGRESS BARS
+   ============================================================ */
+.progress {
+    border-radius: .375rem;
+    background-color: #e9ecef;
+}
+
+.progress-bar {
+    font-size: .7rem;
+    font-weight: 600;
+    line-height: 1;
+    transition: width 0.4s ease;
+}
+
+/* ============================================================
+   ALERTS & NOTICES
+   ============================================================ */
+.alert-light.border {
+    background-color: #f8f9fa;
+}
+
+/* ============================================================
+   PRICING PAGE
+   ============================================================ */
+.price-input {
+    max-width: 120px;
+}
+
+/* ============================================================
+   PRINT STYLES
+   ============================================================ */
+@media print {
+    #layoutSidenav_nav,
+    .sb-topnav,
+    .btn,
+    .breadcrumb,
+    footer {
+        display: none !important;
+    }
+
+    #layoutSidenav_content {
+        margin-left: 0 !important;
+        padding: 0 !important;
+    }
+
+    .card {
+        border: 1px solid #dee2e6 !important;
+        box-shadow: none !important;
+    }
+
+    .table {
+        font-size: .75rem;
+    }
+
+    body {
+        font-size: 12pt;
+    }
+}
+
+/* ============================================================
+   RESPONSIVE ADJUSTMENTS
+   ============================================================ */
+@media (max-width: 768px) {
+    .fs-4 {
+        font-size: 1.1rem !important;
+    }
+
+    .card-body {
+        padding: .75rem;
+    }
+
+    h1.mt-4 {
+        font-size: 1.25rem;
+    }
+}
+
+@media (max-width: 576px) {
+    .table-responsive {
+        font-size: .8rem;
+    }
+
+    .alert .fs-4 {
+        font-size: 1rem !important;
+    }
+}

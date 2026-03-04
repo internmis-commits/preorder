@@ -1,0 +1,2090 @@
+<?php
+/**
+ * functions.php — Global helper functions for Pre-Order System
+ * PHP 5.6.3 Compatible
+ *
+ * Contains reusable business logic functions used across modules.
+ * All database functions use prepared statements (db_prepare_execute).
+ *
+ * Dependencies: config/database.php, config/constants.php
+ */
+
+// ============================================================
+// AUTO-CODE GENERATORS
+// ============================================================
+
+/**
+ * Generate next sequential code with a given prefix.
+ * Example: prefix='PRE-', pad=6 → PRE-000001, PRE-000002, etc.
+ *
+ * @param mysqli $conn    Database connection
+ * @param string $table   Table name
+ * @param string $column  Column containing the codes
+ * @param string $prefix  Code prefix (e.g. 'PRE-', 'PAY-', 'SO-')
+ * @param int    $pad     Zero-padding width (default 6)
+ * @return string  Next code in sequence
+ */
+function generate_next_code($conn, $table, $column, $prefix, $pad = 6) {
+    $sql = "SELECT " . $column . " FROM " . $table
+         . " WHERE " . $column . " LIKE ?"
+         . " ORDER BY id DESC LIMIT 1";
+    $stmt = db_prepare_execute($conn, $sql, 's', array($prefix . '%'));
+    if ($stmt === false) {
+        return $prefix . str_pad('1', $pad, '0', STR_PAD_LEFT);
+    }
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+
+    if ($row === null) {
+        return $prefix . str_pad('1', $pad, '0', STR_PAD_LEFT);
+    }
+
+    $last_num = (int)str_replace($prefix, '', $row[$column]);
+    $next_num = $last_num + 1;
+    return $prefix . str_pad($next_num, $pad, '0', STR_PAD_LEFT);
+}
+
+/**
+ * Generate next order code: PRE-000001
+ */
+function generate_order_code($conn) {
+    return generate_next_code($conn, 'po_preorders', 'order_code', 'PRE-');
+}
+
+/**
+ * Generate next payment code: PAY-000001
+ */
+function generate_payment_code($conn) {
+    return generate_next_code($conn, 'po_payments', 'payment_code', 'PAY-');
+}
+
+/**
+ * Generate next supplier order code: SO-000001
+ */
+function generate_supplier_order_code($conn) {
+    return generate_next_code($conn, 'po_supplier_orders', 'order_code', 'SO-');
+}
+
+/**
+ * Generate next item code: PO-ITEM-001
+ */
+function generate_item_code($conn) {
+    return generate_next_code($conn, 'po_items', 'item_code', 'PO-ITEM-', 3);
+}
+
+/**
+ * Generate next cycle code based on year and week number.
+ *
+ * @param string $start_date  Cycle start date (Y-m-d)
+ * @return string  Cycle code like WK-2026-09
+ */
+function generate_cycle_code($start_date) {
+    $timestamp = strtotime($start_date);
+    $year = date('Y', $timestamp);
+    $week = date('W', $timestamp);
+    return 'WK-' . $year . '-' . str_pad($week, 2, '0', STR_PAD_LEFT);
+}
+
+
+// ============================================================
+// CYCLE FUNCTIONS
+// ============================================================
+
+/**
+ * Get the current active (open) cycle.
+ *
+ * @param mysqli $conn  Database connection
+ * @return array|null   Cycle row or null if none open
+ */
+function get_active_cycle($conn) {
+    $sql = "SELECT * FROM po_cycles WHERE status = 'open' ORDER BY start_date DESC LIMIT 1";
+    $stmt = db_prepare_execute($conn, $sql, '', array());
+    if ($stmt === false) {
+        return null;
+    }
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row;
+}
+
+/**
+ * Get a cycle by ID.
+ *
+ * @param mysqli $conn  Database connection
+ * @param int    $id    Cycle ID
+ * @return array|null
+ */
+function get_cycle_by_id($conn, $id) {
+    $sql = "SELECT * FROM po_cycles WHERE id = ?";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array($id));
+    if ($stmt === false) {
+        return null;
+    }
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row;
+}
+
+/**
+ * Get all cycles ordered by start_date descending.
+ *
+ * @param mysqli $conn    Database connection
+ * @param int    $limit   Max rows (0=all)
+ * @return array
+ */
+function get_all_cycles($conn, $limit = 0) {
+    $sql = "SELECT c.*,
+                   (SELECT COUNT(*) FROM po_preorders WHERE cycle_id = c.id) AS order_count
+            FROM po_cycles c ORDER BY c.start_date DESC";
+    if ($limit > 0) {
+        $sql .= " LIMIT " . (int)$limit;
+    }
+    $stmt = db_prepare_execute($conn, $sql, '', array());
+    if ($stmt === false) {
+        return array();
+    }
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Create a new ordering cycle.
+ *
+ * @param mysqli $conn  Database connection
+ * @param array  $data  Cycle data (start_date, end_date, cutoff_date, pricing_deadline, delivery_date, notes, created_by)
+ * @return array  Result with 'success', 'message', and optionally 'id', 'cycle_code'
+ */
+function create_cycle($conn, $data) {
+    $code = generate_cycle_code($data['start_date']);
+
+    // Check for duplicate cycle_code
+    $check = db_prepare_execute($conn, "SELECT id FROM po_cycles WHERE cycle_code = ?", 's', array($code));
+    if ($check !== false) {
+        $existing = db_fetch_one($check);
+        mysqli_stmt_close($check);
+        if ($existing !== null) {
+            return array('success' => false, 'message' => 'Cycle ' . $code . ' already exists.');
+        }
+    }
+
+    // Check no other cycle is currently open
+    $open_check = db_prepare_execute($conn, "SELECT id, cycle_code FROM po_cycles WHERE status = 'open' LIMIT 1", '', array());
+    if ($open_check !== false) {
+        $open_cycle = db_fetch_one($open_check);
+        mysqli_stmt_close($open_check);
+        if ($open_cycle !== null) {
+            return array('success' => false, 'message' => 'Cycle ' . $open_cycle['cycle_code'] . ' is still open. Close it first.');
+        }
+    }
+
+    $notes = isset($data['notes']) ? $data['notes'] : '';
+
+    if (!empty($data['delivery_date'])) {
+        $sql = "INSERT INTO po_cycles (cycle_code, start_date, end_date, cutoff_date, pricing_deadline, delivery_date, status, notes, created_by, date_created)
+                VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, NOW())";
+        $stmt = db_prepare_execute($conn, $sql, 'sssssssi', array(
+            $code, $data['start_date'], $data['end_date'],
+            $data['cutoff_date'], $data['pricing_deadline'],
+            $data['delivery_date'], $notes, (int)$data['created_by']
+        ));
+    } else {
+        $sql = "INSERT INTO po_cycles (cycle_code, start_date, end_date, cutoff_date, pricing_deadline, status, notes, created_by, date_created)
+                VALUES (?, ?, ?, ?, ?, 'open', ?, ?, NOW())";
+        $stmt = db_prepare_execute($conn, $sql, 'ssssssi', array(
+            $code, $data['start_date'], $data['end_date'],
+            $data['cutoff_date'], $data['pricing_deadline'],
+            $notes, (int)$data['created_by']
+        ));
+    }
+
+    if ($stmt === false) {
+        return array('success' => false, 'message' => 'Database error creating cycle.');
+    }
+
+    $id = db_insert_id($conn);
+    mysqli_stmt_close($stmt);
+    return array('success' => true, 'id' => $id, 'cycle_code' => $code);
+}
+
+/**
+ * Update a cycle's status.
+ *
+ * @param mysqli $conn        Database connection
+ * @param int    $id          Cycle ID
+ * @param string $new_status  New status value
+ * @return bool
+ */
+function update_cycle_status($conn, $id, $new_status) {
+    $sql = "UPDATE po_cycles SET status = ?, date_updated = NOW() WHERE id = ?";
+    $stmt = db_prepare_execute($conn, $sql, 'si', array($new_status, (int)$id));
+    if ($stmt === false) {
+        return false;
+    }
+    mysqli_stmt_close($stmt);
+    return true;
+}
+
+
+// ============================================================
+// ITEM FUNCTIONS
+// ============================================================
+
+/**
+ * Get all active pre-order items with category and unit info.
+ *
+ * @param mysqli $conn  Database connection
+ * @return array
+ */
+function get_active_items($conn) {
+    $sql = "SELECT i.*, c.category_name, u.unit_name, u.unit_abbr, s.supplier_name
+            FROM po_items i
+            LEFT JOIN po_categories c ON c.id = i.category_id
+            LEFT JOIN po_units u ON u.id = i.unit_id
+            LEFT JOIN " . POS_DB . ".supplier s ON s.id = i.supplier_id
+            WHERE i.status = 1
+            ORDER BY c.sort_order, i.item_name";
+    $stmt = db_prepare_execute($conn, $sql, '', array());
+    if ($stmt === false) {
+        return array();
+    }
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Get a single pre-order item by ID.
+ *
+ * @param mysqli $conn  Database connection
+ * @param int    $id    Item ID
+ * @return array|null
+ */
+function get_item_by_id($conn, $id) {
+    $sql = "SELECT i.*, c.category_name, u.unit_name, u.unit_abbr, s.supplier_name
+            FROM po_items i
+            LEFT JOIN po_categories c ON c.id = i.category_id
+            LEFT JOIN po_units u ON u.id = i.unit_id
+            LEFT JOIN " . POS_DB . ".supplier s ON s.id = i.supplier_id
+            WHERE i.id = ?";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array($id));
+    if ($stmt === false) {
+        return null;
+    }
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row;
+}
+
+/**
+ * Get ALL items (including inactive) for admin management.
+ *
+ * @param mysqli $conn  Database connection
+ * @return array
+ */
+function get_all_items_admin($conn) {
+    $sql = "SELECT i.*, c.category_name, u.unit_name, u.unit_abbr, s.supplier_name
+            FROM po_items i
+            LEFT JOIN po_categories c ON c.id = i.category_id
+            LEFT JOIN po_units u ON u.id = i.unit_id
+            LEFT JOIN " . POS_DB . ".supplier s ON s.id = i.supplier_id
+            ORDER BY i.status DESC, c.sort_order, i.item_name";
+    $stmt = db_prepare_execute($conn, $sql, '', array());
+    if ($stmt === false) {
+        return array();
+    }
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Create a new pre-order item.
+ *
+ * @param mysqli $conn  Database connection
+ * @param array  $data  Item data (item_name, category_id, unit_id, supplier_id, description, created_by)
+ * @return array  Result with 'success', 'message', and optionally 'id', 'item_code'
+ */
+function create_item($conn, $data) {
+    $code = generate_item_code($conn);
+    $description = isset($data['description']) ? $data['description'] : '';
+    $created_by = (int)$data['created_by'];
+
+    if (!empty($data['supplier_id'])) {
+        $sql = "INSERT INTO po_items (item_code, item_name, category_id, unit_id, supplier_id, description, status, created_by, date_created)
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?, NOW())";
+        $stmt = db_prepare_execute($conn, $sql, 'ssiiisi', array(
+            $code, $data['item_name'], (int)$data['category_id'], (int)$data['unit_id'],
+            (int)$data['supplier_id'], $description, $created_by
+        ));
+    } else {
+        $sql = "INSERT INTO po_items (item_code, item_name, category_id, unit_id, description, status, created_by, date_created)
+                VALUES (?, ?, ?, ?, ?, 1, ?, NOW())";
+        $stmt = db_prepare_execute($conn, $sql, 'ssiisi', array(
+            $code, $data['item_name'], (int)$data['category_id'], (int)$data['unit_id'],
+            $description, $created_by
+        ));
+    }
+
+    if ($stmt === false) {
+        return array('success' => false, 'message' => 'Database error creating item.');
+    }
+    $id = db_insert_id($conn);
+    mysqli_stmt_close($stmt);
+    return array('success' => true, 'id' => $id, 'item_code' => $code);
+}
+
+/**
+ * Update an existing pre-order item.
+ *
+ * @param mysqli $conn  Database connection
+ * @param int    $id    Item ID
+ * @param array  $data  Updated data
+ * @return bool
+ */
+function update_item($conn, $id, $data) {
+    $description = isset($data['description']) ? $data['description'] : '';
+
+    if (!empty($data['supplier_id'])) {
+        $sql = "UPDATE po_items SET item_name = ?, category_id = ?, unit_id = ?, supplier_id = ?, description = ?, date_updated = NOW() WHERE id = ?";
+        $stmt = db_prepare_execute($conn, $sql, 'siiisi', array(
+            $data['item_name'], (int)$data['category_id'], (int)$data['unit_id'],
+            (int)$data['supplier_id'], $description, (int)$id
+        ));
+    } else {
+        $sql = "UPDATE po_items SET item_name = ?, category_id = ?, unit_id = ?, supplier_id = NULL, description = ?, date_updated = NOW() WHERE id = ?";
+        $stmt = db_prepare_execute($conn, $sql, 'siisi', array(
+            $data['item_name'], (int)$data['category_id'], (int)$data['unit_id'],
+            $description, (int)$id
+        ));
+    }
+
+    if ($stmt === false) {
+        return false;
+    }
+    mysqli_stmt_close($stmt);
+    return true;
+}
+
+/**
+ * Toggle an item's active/inactive status.
+ *
+ * @param mysqli $conn        Database connection
+ * @param int    $id          Item ID
+ * @param int    $new_status  1=active, 0=inactive
+ * @return bool
+ */
+function toggle_item_status($conn, $id, $new_status) {
+    $sql = "UPDATE po_items SET status = ?, date_updated = NOW() WHERE id = ?";
+    $stmt = db_prepare_execute($conn, $sql, 'ii', array((int)$new_status, (int)$id));
+    if ($stmt === false) {
+        return false;
+    }
+    mysqli_stmt_close($stmt);
+    return true;
+}
+
+
+// ============================================================
+// CATEGORY & UNIT FUNCTIONS
+// ============================================================
+
+/**
+ * Get all active categories sorted by sort_order.
+ */
+function get_active_categories($conn) {
+    $sql = "SELECT * FROM po_categories WHERE status = 1 ORDER BY sort_order, category_name";
+    $stmt = db_prepare_execute($conn, $sql, '', array());
+    if ($stmt === false) {
+        return array();
+    }
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Get all active units.
+ */
+function get_active_units($conn) {
+    $sql = "SELECT * FROM po_units WHERE status = 1 ORDER BY id";
+    $stmt = db_prepare_execute($conn, $sql, '', array());
+    if ($stmt === false) {
+        return array();
+    }
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Get all active sections.
+ */
+function get_active_sections($conn) {
+    $sql = "SELECT * FROM po_sections WHERE status = 1 ORDER BY sort_order, section_name";
+    $stmt = db_prepare_execute($conn, $sql, '', array());
+    if ($stmt === false) {
+        return array();
+    }
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+
+// ============================================================
+// EMPLOYEE / USER FUNCTIONS
+// ============================================================
+
+/**
+ * Get employee from the existing POS employees table by ID.
+ *
+ * @param mysqli $conn  Database connection
+ * @param int    $id    employees.id
+ * @return array|null
+ */
+function get_employee_by_id($conn, $id) {
+    $sql = "SELECT * FROM " . POS_DB . ".employees WHERE id = ?";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array($id));
+    if ($stmt === false) {
+        return null;
+    }
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row;
+}
+
+/**
+ * Search employees by name or employee_id (for autocomplete).
+ *
+ * @param mysqli $conn    Database connection
+ * @param string $search  Search term
+ * @param int    $limit   Max results
+ * @return array
+ */
+function search_employees($conn, $search, $limit = 20) {
+    $like = '%' . $search . '%';
+    $sql = "SELECT id, employee_id, full_name, firstname, lastname, emp_load
+            FROM " . POS_DB . ".employees
+            WHERE full_name LIKE ? OR employee_id LIKE ?
+            ORDER BY full_name
+            LIMIT ?";
+    $stmt = db_prepare_execute($conn, $sql, 'ssi', array($like, $like, $limit));
+    if ($stmt === false) {
+        return array();
+    }
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Get a po_users record by ID.
+ *
+ * @param mysqli $conn  Database connection
+ * @param int    $id    po_users.id
+ * @return array|null
+ */
+function get_po_user_by_id($conn, $id) {
+    $sql = "SELECT u.*, s.section_name
+            FROM po_users u
+            LEFT JOIN po_sections s ON s.id = u.section_id
+            WHERE u.id = ?";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array($id));
+    if ($stmt === false) {
+        return null;
+    }
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row;
+}
+
+/**
+ * Get all employees from the POS database.
+ *
+ * @param mysqli $conn   Database connection
+ * @param int    $limit  Max rows (0=all)
+ * @return array
+ */
+function get_all_employees($conn, $limit = 0) {
+    $sql = "SELECT id, employee_id, full_name, firstname, lastname, type, emp_load
+            FROM " . POS_DB . ".employees
+            ORDER BY full_name";
+    if ($limit > 0) {
+        $sql .= " LIMIT " . (int)$limit;
+    }
+    $stmt = db_prepare_execute($conn, $sql, '', array());
+    if ($stmt === false) {
+        return array();
+    }
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+
+// ============================================================
+// SUPPLIER FUNCTIONS
+// ============================================================
+
+/**
+ * Get all suppliers from the existing POS supplier table.
+ */
+function get_all_suppliers($conn) {
+    $sql = "SELECT * FROM " . POS_DB . ".supplier ORDER BY supplier_name";
+    $stmt = db_prepare_execute($conn, $sql, '', array());
+    if ($stmt === false) {
+        return array();
+    }
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+
+// ============================================================
+// PRICE FUNCTIONS
+// ============================================================
+
+/**
+ * Get the price for an item in a specific cycle.
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $item_id   po_items.id
+ * @param int    $cycle_id  po_cycles.id
+ * @return array|null  Price row or null if not yet priced
+ */
+function get_item_price($conn, $item_id, $cycle_id) {
+    $sql = "SELECT * FROM po_prices WHERE item_id = ? AND cycle_id = ?";
+    $stmt = db_prepare_execute($conn, $sql, 'ii', array($item_id, $cycle_id));
+    if ($stmt === false) {
+        return null;
+    }
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row;
+}
+
+/**
+ * Get all prices for a cycle (with item details).
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID
+ * @return array
+ */
+function get_cycle_prices($conn, $cycle_id) {
+    $sql = "SELECT p.*, i.item_name, i.item_code, c.category_name, u.unit_abbr
+            FROM po_prices p
+            JOIN po_items i ON i.id = p.item_id
+            LEFT JOIN po_categories c ON c.id = i.category_id
+            LEFT JOIN po_units u ON u.id = i.unit_id
+            WHERE p.cycle_id = ?
+            ORDER BY c.sort_order, i.item_name";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array($cycle_id));
+    if ($stmt === false) {
+        return array();
+    }
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Get price history for an item (across cycles).
+ *
+ * @param mysqli $conn     Database connection
+ * @param int    $item_id  Item ID
+ * @param int    $limit    Max rows
+ * @return array
+ */
+function get_item_price_history($conn, $item_id, $limit = 10) {
+    $sql = "SELECT p.*, cy.cycle_code, cy.start_date
+            FROM po_prices p
+            JOIN po_cycles cy ON cy.id = p.cycle_id
+            WHERE p.item_id = ?
+            ORDER BY cy.start_date DESC
+            LIMIT ?";
+    $stmt = db_prepare_execute($conn, $sql, 'ii', array($item_id, $limit));
+    if ($stmt === false) {
+        return array();
+    }
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Get items with demand data and current price for a pricing cycle.
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID
+ * @return array  Items ordered in this cycle with total_demand, current_price
+ */
+function get_pricing_items($conn, $cycle_id) {
+    $sql = "SELECT i.id AS item_id, i.item_name, i.item_code,
+                   c.category_name, u.unit_abbr,
+                   SUM(pi.quantity) AS total_demand,
+                   COUNT(DISTINCT po.id) AS order_count,
+                   pr.id AS price_id, pr.price AS current_price
+            FROM po_preorder_items pi
+            JOIN po_preorders po ON po.id = pi.preorder_id
+            JOIN po_items i ON i.id = pi.item_id
+            LEFT JOIN po_categories c ON c.id = i.category_id
+            LEFT JOIN po_units u ON u.id = i.unit_id
+            LEFT JOIN po_prices pr ON pr.item_id = i.id AND pr.cycle_id = ?
+            WHERE po.cycle_id = ?
+            GROUP BY i.id, i.item_name, i.item_code, c.category_name,
+                     u.unit_abbr, pr.id, pr.price
+            ORDER BY c.sort_order, i.item_name";
+    $stmt = db_prepare_execute($conn, $sql, 'ii', array((int)$cycle_id, (int)$cycle_id));
+    if ($stmt === false) {
+        return array();
+    }
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Set (insert or update) a price for an item in a cycle.
+ *
+ * @param mysqli $conn  Database connection
+ * @param array  $data  Keys: item_id, cycle_id, price, set_by
+ * @return bool
+ */
+function set_item_price($conn, $data) {
+    $item_id  = (int)$data['item_id'];
+    $cycle_id = (int)$data['cycle_id'];
+    $price    = (float)$data['price'];
+    $set_by   = (int)$data['set_by'];
+
+    // Check if price already exists
+    $existing = get_item_price($conn, $item_id, $cycle_id);
+
+    if ($existing) {
+        $sql = "UPDATE po_prices SET price = ?, set_by = ?, date_set = NOW() WHERE id = ?";
+        $stmt = db_prepare_execute($conn, $sql, 'dii', array($price, $set_by, (int)$existing['id']));
+    } else {
+        $sql = "INSERT INTO po_prices (item_id, cycle_id, price, set_by, date_set)
+                VALUES (?, ?, ?, ?, NOW())";
+        $stmt = db_prepare_execute($conn, $sql, 'iidi', array($item_id, $cycle_id, $price, $set_by));
+    }
+
+    if ($stmt === false) {
+        return false;
+    }
+    mysqli_stmt_close($stmt);
+    return true;
+}
+
+
+// ============================================================
+// PREORDER FUNCTIONS
+// ============================================================
+
+/**
+ * Get employee's pre-order for a specific cycle.
+ *
+ * @param mysqli $conn         Database connection
+ * @param int    $employee_id  employees.id
+ * @param int    $cycle_id     po_cycles.id
+ * @return array|null
+ */
+function get_employee_preorder($conn, $employee_id, $cycle_id) {
+    $sql = "SELECT * FROM po_preorders WHERE employee_id = ? AND cycle_id = ?";
+    $stmt = db_prepare_execute($conn, $sql, 'ii', array($employee_id, $cycle_id));
+    if ($stmt === false) {
+        return null;
+    }
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row;
+}
+
+/**
+ * Get pre-order by ID with employee name and cycle code.
+ *
+ * @param mysqli $conn  Database connection
+ * @param int    $id    po_preorders.id
+ * @return array|null
+ */
+function get_preorder_detail($conn, $id) {
+    $sql = "SELECT po.*, e.full_name AS employee_name, e.employee_id AS emp_number,
+                   cy.cycle_code, cy.start_date, cy.end_date
+            FROM po_preorders po
+            JOIN " . POS_DB . ".employees e ON e.id = po.employee_id
+            JOIN po_cycles cy ON cy.id = po.cycle_id
+            WHERE po.id = ?";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array($id));
+    if ($stmt === false) {
+        return null;
+    }
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row;
+}
+
+/**
+ * Get line items for a pre-order with item details and pricing.
+ *
+ * @param mysqli $conn         Database connection
+ * @param int    $preorder_id  po_preorders.id
+ * @return array
+ */
+function get_preorder_items($conn, $preorder_id) {
+    $sql = "SELECT pi.*, i.item_name, i.item_code, c.category_name,
+                   u.unit_name, u.unit_abbr
+            FROM po_preorder_items pi
+            JOIN po_items i ON i.id = pi.item_id
+            LEFT JOIN po_categories c ON c.id = i.category_id
+            LEFT JOIN po_units u ON u.id = i.unit_id
+            WHERE pi.preorder_id = ?
+            ORDER BY c.sort_order, i.item_name";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array($preorder_id));
+    if ($stmt === false) {
+        return array();
+    }
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Get all pre-orders for a cycle with employee info.
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID (0 for all)
+ * @param string $status    Filter by status ('' for all)
+ * @return array
+ */
+function get_cycle_preorders($conn, $cycle_id = 0, $status = '') {
+    $sql = "SELECT po.*, e.full_name AS employee_name, e.employee_id AS emp_number,
+                   cy.cycle_code
+            FROM po_preorders po
+            JOIN " . POS_DB . ".employees e ON e.id = po.employee_id
+            JOIN po_cycles cy ON cy.id = po.cycle_id";
+
+    $conditions = array();
+    $types = '';
+    $params = array();
+
+    if ($cycle_id > 0) {
+        $conditions[] = "po.cycle_id = ?";
+        $types .= 'i';
+        $params[] = $cycle_id;
+    }
+    if ($status !== '') {
+        $conditions[] = "po.status = ?";
+        $types .= 's';
+        $params[] = $status;
+    }
+
+    if (!empty($conditions)) {
+        $sql .= " WHERE " . implode(' AND ', $conditions);
+    }
+    $sql .= " ORDER BY e.full_name";
+
+    $stmt = db_prepare_execute($conn, $sql, $types, $params);
+    if ($stmt === false) {
+        return array();
+    }
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Get all pre-orders for a specific employee, with cycle info.
+ *
+ * @param mysqli $conn         Database connection
+ * @param int    $employee_id  employees.id
+ * @param int    $limit        Max rows (0=all)
+ * @return array
+ */
+function get_employee_orders($conn, $employee_id, $limit = 0) {
+    $sql = "SELECT po.*, cy.cycle_code, cy.start_date, cy.end_date
+            FROM po_preorders po
+            JOIN po_cycles cy ON cy.id = po.cycle_id
+            WHERE po.employee_id = ?
+            ORDER BY po.date_created DESC";
+    if ($limit > 0) {
+        $sql .= " LIMIT " . (int)$limit;
+    }
+    $stmt = db_prepare_execute($conn, $sql, 'i', array((int)$employee_id));
+    if ($stmt === false) {
+        return array();
+    }
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Create a new pre-order with line items (transaction).
+ *
+ * @param mysqli $conn  Database connection
+ * @param array  $data  Keys: employee_id, user_id, cycle_id, notes, items (array of [item_id, quantity])
+ * @return array  Result with 'success', 'message', optionally 'id', 'order_code'
+ */
+function create_preorder($conn, $data) {
+    $employee_id = (int)$data['employee_id'];
+    $user_id     = (int)$data['user_id'];
+    $cycle_id    = (int)$data['cycle_id'];
+    $notes       = isset($data['notes']) ? $data['notes'] : '';
+    $items       = $data['items'];   // array of array('item_id'=>..., 'quantity'=>...)
+
+    if (empty($items)) {
+        return array('success' => false, 'message' => 'No items in order.');
+    }
+
+    // Check for existing order in this cycle
+    $existing = get_employee_preorder($conn, $employee_id, $cycle_id);
+    if ($existing) {
+        return array('success' => false, 'message' => 'You already have an order for this cycle. Please edit it instead.');
+    }
+
+    $order_code = generate_order_code($conn);
+    $item_count = count($items);
+
+    db_begin_transaction($conn);
+
+    // Insert header
+    $sql = "INSERT INTO po_preorders (order_code, cycle_id, employee_id, user_id, status, total_amount, item_count, notes, date_created)
+            VALUES (?, ?, ?, ?, 'pending_pricing', 0.00, ?, ?, NOW())";
+    $stmt = db_prepare_execute($conn, $sql, 'siiiis', array(
+        $order_code, $cycle_id, $employee_id, $user_id, $item_count, $notes
+    ));
+    if ($stmt === false) {
+        db_rollback($conn);
+        return array('success' => false, 'message' => 'Failed to create order header.');
+    }
+    $preorder_id = db_insert_id($conn);
+    mysqli_stmt_close($stmt);
+
+    // Insert line items
+    foreach ($items as $item) {
+        $sql2 = "INSERT INTO po_preorder_items (preorder_id, item_id, quantity, date_created)
+                 VALUES (?, ?, ?, NOW())";
+        $stmt2 = db_prepare_execute($conn, $sql2, 'iid', array(
+            $preorder_id, (int)$item['item_id'], (float)$item['quantity']
+        ));
+        if ($stmt2 === false) {
+            db_rollback($conn);
+            return array('success' => false, 'message' => 'Failed to insert order item.');
+        }
+        mysqli_stmt_close($stmt2);
+    }
+
+    db_commit($conn);
+
+    return array(
+        'success'    => true,
+        'id'         => $preorder_id,
+        'order_code' => $order_code,
+        'message'    => 'Pre-order ' . $order_code . ' created successfully.'
+    );
+}
+
+/**
+ * Update an existing pre-order's items (replace all items).
+ *
+ * @param mysqli $conn         Database connection
+ * @param int    $preorder_id  po_preorders.id
+ * @param array  $items        array of array('item_id'=>..., 'quantity'=>...)
+ * @return array  Result with 'success', 'message'
+ */
+function update_preorder_items($conn, $preorder_id, $items) {
+    if (empty($items)) {
+        return array('success' => false, 'message' => 'No items in order.');
+    }
+
+    db_begin_transaction($conn);
+
+    // Delete existing items
+    $sql = "DELETE FROM po_preorder_items WHERE preorder_id = ?";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array($preorder_id));
+    if ($stmt === false) {
+        db_rollback($conn);
+        return array('success' => false, 'message' => 'Failed to clear existing items.');
+    }
+    mysqli_stmt_close($stmt);
+
+    // Insert new items
+    $item_count = count($items);
+    foreach ($items as $item) {
+        $sql2 = "INSERT INTO po_preorder_items (preorder_id, item_id, quantity, date_created)
+                 VALUES (?, ?, ?, NOW())";
+        $stmt2 = db_prepare_execute($conn, $sql2, 'iid', array(
+            $preorder_id, (int)$item['item_id'], (float)$item['quantity']
+        ));
+        if ($stmt2 === false) {
+            db_rollback($conn);
+            return array('success' => false, 'message' => 'Failed to insert order item.');
+        }
+        mysqli_stmt_close($stmt2);
+    }
+
+    // Update header item_count
+    $sql3 = "UPDATE po_preorders SET item_count = ?, date_updated = NOW() WHERE id = ?";
+    $stmt3 = db_prepare_execute($conn, $sql3, 'ii', array($item_count, $preorder_id));
+    if ($stmt3 === false) {
+        db_rollback($conn);
+        return array('success' => false, 'message' => 'Failed to update order header.');
+    }
+    mysqli_stmt_close($stmt3);
+
+    db_commit($conn);
+
+    return array('success' => true, 'message' => $item_count . ' item(s) updated successfully.');
+}
+
+
+// ============================================================
+// BALANCE FUNCTIONS
+// ============================================================
+
+/**
+ * Get an employee's pre-order balance.
+ *
+ * @param mysqli $conn         Database connection
+ * @param int    $employee_id  employees.id
+ * @return array|null  Balance row or null if no balance record
+ */
+function get_employee_balance($conn, $employee_id) {
+    $sql = "SELECT * FROM po_balances WHERE employee_id = ?";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array($employee_id));
+    if ($stmt === false) {
+        return null;
+    }
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row;
+}
+
+/**
+ * Get all employees with unpaid balances.
+ *
+ * @param mysqli $conn  Database connection
+ * @return array
+ */
+function get_unpaid_employees($conn) {
+    $sql = "SELECT b.*, e.full_name, e.employee_id AS emp_number
+            FROM po_balances b
+            JOIN " . POS_DB . ".employees e ON e.id = b.employee_id
+            WHERE b.has_unpaid = 1
+            ORDER BY b.balance DESC";
+    $stmt = db_prepare_execute($conn, $sql, '', array());
+    if ($stmt === false) {
+        return array();
+    }
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+
+// ============================================================
+// ACTIVITY LOG
+// ============================================================
+
+/**
+ * Write an entry to the pre-order activity log.
+ *
+ * @param mysqli $conn           Database connection
+ * @param int    $user_id        po_users.id (or null for system actions)
+ * @param string $username       Display name for the log
+ * @param string $action         Action type (Create, Update, Delete, Login, etc.)
+ * @param string $module         Module name (preorder, cycle, pricing, etc.)
+ * @param string $description    Human-readable description
+ * @param int    $reference_id   ID of affected record (optional)
+ * @param string $reference_type Type of record (optional)
+ */
+function log_activity($conn, $user_id, $username, $action, $module, $description, $reference_id = null, $reference_type = null) {
+    $ip = isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : '127.0.0.1';
+
+    $sql = "INSERT INTO po_activity_log (user_id, username, action, module, description, reference_id, reference_type, ip_address, date_logged)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())";
+    $types = 'issssiss';
+    $params = array(
+        $user_id,
+        $username,
+        $action,
+        $module,
+        $description,
+        $reference_id,
+        $reference_type,
+        $ip
+    );
+
+    $stmt = db_prepare_execute($conn, $sql, $types, $params);
+    if ($stmt !== false) {
+        mysqli_stmt_close($stmt);
+    }
+}
+
+
+// ============================================================
+// DASHBOARD / COUNTING FUNCTIONS
+// ============================================================
+
+/**
+ * Count active pre-order items.
+ */
+function count_active_items($conn) {
+    $sql = "SELECT COUNT(*) AS cnt FROM po_items WHERE status = 1";
+    $stmt = db_prepare_execute($conn, $sql, '', array());
+    if ($stmt === false) return 0;
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row ? (int)$row['cnt'] : 0;
+}
+
+/**
+ * Count total employees in the POS database.
+ */
+function count_total_employees($conn) {
+    $sql = "SELECT COUNT(*) AS cnt FROM " . POS_DB . ".employees";
+    $stmt = db_prepare_execute($conn, $sql, '', array());
+    if ($stmt === false) return 0;
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row ? (int)$row['cnt'] : 0;
+}
+
+/**
+ * Count orders for a given cycle.
+ */
+function count_cycle_orders($conn, $cycle_id) {
+    $sql = "SELECT COUNT(*) AS cnt FROM po_preorders WHERE cycle_id = ?";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array((int)$cycle_id));
+    if ($stmt === false) return 0;
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row ? (int)$row['cnt'] : 0;
+}
+
+/**
+ * Count unpriced orders (status=pending_pricing) for a cycle.
+ */
+function count_unpriced_orders($conn, $cycle_id) {
+    $sql = "SELECT COUNT(*) AS cnt FROM po_preorders WHERE cycle_id = ? AND status = 'pending_pricing'";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array((int)$cycle_id));
+    if ($stmt === false) return 0;
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row ? (int)$row['cnt'] : 0;
+}
+
+/**
+ * Get demand summary: top items by total quantity for a cycle.
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID
+ * @param int    $limit     Max items (default 10)
+ * @return array
+ */
+function get_demand_summary($conn, $cycle_id, $limit = 10) {
+    $sql = "SELECT i.id, i.item_name, c.category_name, u.unit_abbr,
+                   SUM(pi.quantity) AS total_qty,
+                   COUNT(DISTINCT po.id) AS order_count
+            FROM po_preorder_items pi
+            JOIN po_preorders po ON po.id = pi.preorder_id
+            JOIN po_items i ON i.id = pi.item_id
+            LEFT JOIN po_categories c ON c.id = i.category_id
+            LEFT JOIN po_units u ON u.id = i.unit_id
+            WHERE po.cycle_id = ?
+            GROUP BY i.id, i.item_name, c.category_name, u.unit_abbr
+            ORDER BY total_qty DESC
+            LIMIT ?";
+    $stmt = db_prepare_execute($conn, $sql, 'ii', array((int)$cycle_id, (int)$limit));
+    if ($stmt === false) return array();
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Get a category badge with color based on category name.
+ *
+ * @param string $category_name  Category name
+ * @return string  HTML badge
+ */
+function category_badge($category_name) {
+    $name = strtolower($category_name);
+    $colors = array(
+        'meat'          => 'bg-danger bg-opacity-10 text-danger',
+        'fish'          => 'bg-info bg-opacity-10 text-info',
+        'vegetables'    => 'bg-success bg-opacity-10 text-success',
+        'fruits'        => 'bg-warning bg-opacity-25 text-dark',
+        'dry goods'     => 'bg-secondary bg-opacity-10 text-secondary',
+        'canned goods'  => 'bg-primary bg-opacity-10 text-primary',
+        'beverages'     => 'bg-primary bg-opacity-10 text-primary',
+        'others'        => 'bg-secondary bg-opacity-10 text-secondary',
+        'personal care' => 'bg-warning bg-opacity-10 text-dark',
+        'household'     => 'bg-dark bg-opacity-10 text-dark'
+    );
+    $class = isset($colors[$name]) ? $colors[$name] : 'bg-secondary bg-opacity-10 text-secondary';
+    return '<span class="badge ' . $class . '">' . htmlspecialchars($category_name) . '</span>';
+}
+
+
+// ============================================================
+// FORMATTING HELPERS
+// ============================================================
+
+/**
+ * Format amount with peso sign.
+ *
+ * @param float  $amount  Amount to format
+ * @param int    $dec     Decimal places (default 2)
+ * @return string  e.g. "₱ 1,200.00"
+ */
+function format_peso($amount, $dec = 2) {
+    return '&#8369; ' . number_format((float)$amount, $dec);
+}
+
+/**
+ * Format a date string.
+ *
+ * @param string $date    Date string (Y-m-d or datetime)
+ * @param string $format  Output format (default: 'M d, Y')
+ * @return string
+ */
+function format_date($date, $format = 'M d, Y') {
+    if (empty($date) || $date === '0000-00-00' || $date === '0000-00-00 00:00:00') {
+        return '—';
+    }
+    $timestamp = strtotime($date);
+    if ($timestamp === false) {
+        return '—';
+    }
+    return date($format, $timestamp);
+}
+
+/**
+ * Format a datetime string.
+ *
+ * @param string $datetime  Datetime string
+ * @return string  e.g. "Mar 03, 2026 10:30 AM"
+ */
+function format_datetime($datetime) {
+    return format_date($datetime, 'M d, Y h:i A');
+}
+
+/**
+ * Get the Bootstrap badge class for an order status.
+ *
+ * @param string $status  Status key
+ * @return string  HTML badge
+ */
+function status_badge($status) {
+    global $STATUS_LABELS;
+    if (isset($STATUS_LABELS[$status])) {
+        $label = $STATUS_LABELS[$status]['label'];
+        $class = $STATUS_LABELS[$status]['class'];
+    } else {
+        $label = ucfirst(str_replace('_', ' ', $status));
+        $class = 'bg-secondary';
+    }
+    return '<span class="badge ' . $class . '">' . htmlspecialchars($label) . '</span>';
+}
+
+/**
+ * Get the Bootstrap badge for a cycle status.
+ *
+ * @param string $status  Cycle status key
+ * @return string  HTML badge
+ */
+function cycle_status_badge($status) {
+    global $CYCLE_LABELS;
+    if (isset($CYCLE_LABELS[$status])) {
+        $label = $CYCLE_LABELS[$status]['label'];
+        $class = $CYCLE_LABELS[$status]['class'];
+    } else {
+        $label = ucfirst($status);
+        $class = 'bg-secondary';
+    }
+    return '<span class="badge ' . $class . '">' . htmlspecialchars($label) . '</span>';
+}
+
+/**
+ * Safely output a value (htmlspecialchars with defaults).
+ *
+ * @param string $value   Value to escape
+ * @param string $default Default if empty
+ * @return string
+ */
+function esc($value, $default = '') {
+    if ($value === null || $value === '') {
+        return htmlspecialchars($default);
+    }
+    return htmlspecialchars($value, ENT_QUOTES, 'UTF-8');
+}
+
+/**
+ * Get current datetime formatted for DB insertion.
+ *
+ * @return string  Y-m-d H:i:s
+ */
+function now() {
+    return date('Y-m-d H:i:s');
+}
+
+
+// ============================================================
+// ACCOUNTING FUNCTIONS
+// ============================================================
+
+/**
+ * Get the most recent cycle (any status) for accounting use.
+ * Falls back to latest cycle if none is open.
+ *
+ * @param mysqli $conn  Database connection
+ * @return array|null
+ */
+function get_latest_cycle($conn) {
+    // Prefer open first, then by most recent start_date
+    $sql = "SELECT * FROM po_cycles ORDER BY FIELD(status,'open','pricing','priced','submitted','delivered','closed','completed'), start_date DESC LIMIT 1";
+    $stmt = db_prepare_execute($conn, $sql, '', array());
+    if ($stmt === false) return null;
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row;
+}
+
+/**
+ * Get summary per employee for a cycle (accounting view).
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID
+ * @return array
+ */
+function get_summary_per_employee($conn, $cycle_id) {
+    $sql = "SELECT po.id AS preorder_id, po.order_code, po.status, po.total_amount, po.item_count,
+                   e.full_name, e.employee_id AS emp_number,
+                   b.balance AS outstanding_balance, b.has_unpaid
+            FROM po_preorders po
+            JOIN " . POS_DB . ".employees e ON e.id = po.employee_id
+            LEFT JOIN po_balances b ON b.employee_id = po.employee_id
+            WHERE po.cycle_id = ?
+            ORDER BY e.full_name";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array((int)$cycle_id));
+    if ($stmt === false) return array();
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Get summary per item for a cycle (with pricing and supplier info).
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID
+ * @return array
+ */
+function get_summary_per_item($conn, $cycle_id) {
+    $sql = "SELECT i.id, i.item_name, i.item_code,
+                   c.category_name, u.unit_abbr,
+                   s.supplier_name,
+                   SUM(pi.quantity) AS total_qty,
+                   COUNT(DISTINCT po.id) AS ordered_by_count,
+                   COALESCE(p.price, 0) AS unit_price,
+                   SUM(pi.quantity) * COALESCE(p.price, 0) AS est_total
+            FROM po_preorder_items pi
+            JOIN po_preorders po ON po.id = pi.preorder_id
+            JOIN po_items i ON i.id = pi.item_id
+            LEFT JOIN po_categories c ON c.id = i.category_id
+            LEFT JOIN po_units u ON u.id = i.unit_id
+            LEFT JOIN " . POS_DB . ".supplier s ON s.id = i.supplier_id
+            LEFT JOIN po_prices p ON p.item_id = i.id AND p.cycle_id = ?
+            WHERE po.cycle_id = ?
+            GROUP BY i.id, i.item_name, i.item_code, c.category_name,
+                     u.unit_abbr, s.supplier_name, p.price
+            ORDER BY c.sort_order, i.item_name";
+    $stmt = db_prepare_execute($conn, $sql, 'ii', array((int)$cycle_id, (int)$cycle_id));
+    if ($stmt === false) return array();
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Get summary per category for a cycle.
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID
+ * @return array
+ */
+function get_summary_per_category($conn, $cycle_id) {
+    $sql = "SELECT c.id, c.category_name,
+                   COUNT(DISTINCT i.id) AS item_count,
+                   SUM(pi.quantity) AS total_qty,
+                   SUM(pi.quantity * COALESCE(p.price, 0)) AS total_amount
+            FROM po_preorder_items pi
+            JOIN po_preorders po ON po.id = pi.preorder_id
+            JOIN po_items i ON i.id = pi.item_id
+            LEFT JOIN po_categories c ON c.id = i.category_id
+            LEFT JOIN po_prices p ON p.item_id = i.id AND p.cycle_id = ?
+            WHERE po.cycle_id = ?
+            GROUP BY c.id, c.category_name
+            ORDER BY total_amount DESC";
+    $stmt = db_prepare_execute($conn, $sql, 'ii', array((int)$cycle_id, (int)$cycle_id));
+    if ($stmt === false) return array();
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Get items grouped by supplier for supplier order generation.
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID
+ * @return array  Keyed by supplier_name, each contains array of items
+ */
+function get_supplier_grouped_items($conn, $cycle_id) {
+    $items = get_summary_per_item($conn, $cycle_id);
+    $grouped = array();
+    foreach ($items as $item) {
+        $supplier = !empty($item['supplier_name']) ? $item['supplier_name'] : 'No Supplier';
+        if (!isset($grouped[$supplier])) {
+            $grouped[$supplier] = array();
+        }
+        $grouped[$supplier][] = $item;
+    }
+    return $grouped;
+}
+
+/**
+ * Get billing data for a cycle (employee totals with payment info).
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID
+ * @return array
+ */
+function get_billing_data($conn, $cycle_id) {
+    $sql = "SELECT po.id AS preorder_id, po.order_code, po.status, po.total_amount, po.item_count,
+                   po.employee_id,
+                   e.full_name, e.employee_id AS emp_number,
+                   pu.section_id,
+                   sec.section_name,
+                   COALESCE(pay_sum.total_paid, 0) AS total_paid,
+                   po.total_amount - COALESCE(pay_sum.total_paid, 0) AS balance_due
+            FROM po_preorders po
+            JOIN " . POS_DB . ".employees e ON e.id = po.employee_id
+            LEFT JOIN po_users pu ON pu.employee_id = po.employee_id AND pu.user_type = 'Employee'
+            LEFT JOIN po_sections sec ON sec.id = pu.section_id
+            LEFT JOIN (
+                SELECT preorder_id, SUM(amount) AS total_paid
+                FROM po_payments
+                GROUP BY preorder_id
+            ) pay_sum ON pay_sum.preorder_id = po.id
+            WHERE po.cycle_id = ?
+            ORDER BY e.full_name";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array((int)$cycle_id));
+    if ($stmt === false) return array();
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Get top spenders for a cycle.
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID
+ * @param int    $limit     Number of top spenders
+ * @return array
+ */
+function get_top_spenders($conn, $cycle_id, $limit = 5) {
+    $sql = "SELECT po.id, po.order_code, po.status, po.total_amount, po.item_count,
+                   e.full_name, e.employee_id AS emp_number
+            FROM po_preorders po
+            JOIN " . POS_DB . ".employees e ON e.id = po.employee_id
+            WHERE po.cycle_id = ? AND po.total_amount > 0
+            ORDER BY po.total_amount DESC
+            LIMIT ?";
+    $stmt = db_prepare_execute($conn, $sql, 'ii', array((int)$cycle_id, (int)$limit));
+    if ($stmt === false) return array();
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Get payment records, optionally filtered by cycle.
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID (0 for all)
+ * @param int    $limit     Max rows (0 for all)
+ * @return array
+ */
+function get_payment_list($conn, $cycle_id = 0, $limit = 0) {
+    $sql = "SELECT pay.*, e.full_name AS employee_name,
+                   cy.cycle_code, u.full_name AS recorded_by_name
+            FROM po_payments pay
+            JOIN " . POS_DB . ".employees e ON e.id = pay.employee_id
+            JOIN po_preorders po ON po.id = pay.preorder_id
+            JOIN po_cycles cy ON cy.id = po.cycle_id
+            LEFT JOIN po_users u ON u.id = pay.recorded_by";
+
+    $types = '';
+    $params = array();
+
+    if ($cycle_id > 0) {
+        $sql .= " WHERE po.cycle_id = ?";
+        $types = 'i';
+        $params[] = (int)$cycle_id;
+    }
+
+    $sql .= " ORDER BY pay.payment_date DESC, pay.date_created DESC";
+
+    if ($limit > 0) {
+        $sql .= " LIMIT " . (int)$limit;
+    }
+
+    $stmt = db_prepare_execute($conn, $sql, $types, $params);
+    if ($stmt === false) return array();
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Get payment stats for a cycle.
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID
+ * @return array  Keys: total_collected, pending_collection, payment_count, total_billed, collection_rate
+ */
+function get_payment_stats($conn, $cycle_id) {
+    $result = array(
+        'total_collected' => 0,
+        'pending_collection' => 0,
+        'payment_count' => 0,
+        'total_billed' => 0,
+        'collection_rate' => 0
+    );
+
+    // Total billed for cycle
+    $sql = "SELECT COALESCE(SUM(total_amount), 0) AS total_billed FROM po_preorders WHERE cycle_id = ?";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array((int)$cycle_id));
+    if ($stmt !== false) {
+        $row = db_fetch_one($stmt);
+        mysqli_stmt_close($stmt);
+        $result['total_billed'] = $row ? (float)$row['total_billed'] : 0;
+    }
+
+    // Total collected for cycle
+    $sql2 = "SELECT COALESCE(SUM(pay.amount), 0) AS total_collected, COUNT(*) AS payment_count
+             FROM po_payments pay
+             JOIN po_preorders po ON po.id = pay.preorder_id
+             WHERE po.cycle_id = ?";
+    $stmt2 = db_prepare_execute($conn, $sql2, 'i', array((int)$cycle_id));
+    if ($stmt2 !== false) {
+        $row2 = db_fetch_one($stmt2);
+        mysqli_stmt_close($stmt2);
+        if ($row2) {
+            $result['total_collected'] = (float)$row2['total_collected'];
+            $result['payment_count'] = (int)$row2['payment_count'];
+        }
+    }
+
+    $result['pending_collection'] = $result['total_billed'] - $result['total_collected'];
+    if ($result['total_billed'] > 0) {
+        $result['collection_rate'] = round(($result['total_collected'] / $result['total_billed']) * 100, 1);
+    }
+
+    return $result;
+}
+
+/**
+ * Record a new payment.
+ *
+ * @param mysqli $conn  Database connection
+ * @param array  $data  Keys: preorder_id, employee_id, amount, payment_method, payment_date, reference_no, notes, recorded_by
+ * @return array  Result with success, message, optionally payment_code
+ */
+function record_payment($conn, $data) {
+    $payment_code = generate_payment_code($conn);
+    $reference_no = isset($data['reference_no']) ? $data['reference_no'] : '';
+    $notes = isset($data['notes']) ? $data['notes'] : '';
+
+    $sql = "INSERT INTO po_payments (payment_code, preorder_id, employee_id, amount, payment_method, payment_date, reference_no, notes, recorded_by, date_created)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())";
+    $stmt = db_prepare_execute($conn, $sql, 'siidssssi', array(
+        $payment_code,
+        (int)$data['preorder_id'],
+        (int)$data['employee_id'],
+        (float)$data['amount'],
+        $data['payment_method'],
+        $data['payment_date'],
+        $reference_no,
+        $notes,
+        (int)$data['recorded_by']
+    ));
+
+    if ($stmt === false) {
+        return array('success' => false, 'message' => 'Failed to record payment.');
+    }
+    mysqli_stmt_close($stmt);
+
+    // Update balance
+    recalculate_employee_balance($conn, (int)$data['employee_id']);
+
+    return array('success' => true, 'payment_code' => $payment_code, 'message' => 'Payment ' . $payment_code . ' recorded successfully.');
+}
+
+/**
+ * Recalculate and update an employee's po_balances record.
+ *
+ * @param mysqli $conn         Database connection
+ * @param int    $employee_id  employees.id
+ * @return bool
+ */
+function recalculate_employee_balance($conn, $employee_id) {
+    // Sum all order totals
+    $sql_ordered = "SELECT COALESCE(SUM(total_amount), 0) AS total_ordered,
+                           MAX(date_created) AS last_order_date
+                    FROM po_preorders WHERE employee_id = ?";
+    $stmt1 = db_prepare_execute($conn, $sql_ordered, 'i', array($employee_id));
+    if ($stmt1 === false) return false;
+    $r1 = db_fetch_one($stmt1);
+    mysqli_stmt_close($stmt1);
+    $total_ordered = $r1 ? (float)$r1['total_ordered'] : 0;
+    $last_order_date = $r1 ? $r1['last_order_date'] : null;
+
+    // Sum all payments
+    $sql_paid = "SELECT COALESCE(SUM(amount), 0) AS total_paid,
+                        MAX(payment_date) AS last_payment_date
+                 FROM po_payments WHERE employee_id = ?";
+    $stmt2 = db_prepare_execute($conn, $sql_paid, 'i', array($employee_id));
+    if ($stmt2 === false) return false;
+    $r2 = db_fetch_one($stmt2);
+    mysqli_stmt_close($stmt2);
+    $total_paid = $r2 ? (float)$r2['total_paid'] : 0;
+    $last_payment_date = $r2 ? $r2['last_payment_date'] : null;
+
+    $balance = $total_ordered - $total_paid;
+    $has_unpaid = ($balance > 0.005) ? 1 : 0;
+
+    // Upsert balance
+    $existing = get_employee_balance($conn, $employee_id);
+    if ($existing) {
+        $sql3 = "UPDATE po_balances SET total_ordered = ?, total_paid = ?, balance = ?, has_unpaid = ?,
+                        last_order_date = ?, last_payment_date = ?, date_updated = NOW()
+                 WHERE employee_id = ?";
+        $stmt3 = db_prepare_execute($conn, $sql3, 'dddissi', array(
+            $total_ordered, $total_paid, $balance, $has_unpaid,
+            $last_order_date, $last_payment_date, $employee_id
+        ));
+    } else {
+        $sql3 = "INSERT INTO po_balances (employee_id, total_ordered, total_paid, balance, has_unpaid, last_order_date, last_payment_date, date_updated)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, NOW())";
+        $stmt3 = db_prepare_execute($conn, $sql3, 'idddiss', array(
+            $employee_id, $total_ordered, $total_paid, $balance, $has_unpaid,
+            $last_order_date, $last_payment_date
+        ));
+    }
+
+    if ($stmt3 === false) return false;
+    mysqli_stmt_close($stmt3);
+    return true;
+}
+
+/**
+ * Update a pre-order's status.
+ *
+ * @param mysqli $conn         Database connection
+ * @param int    $preorder_id  po_preorders.id
+ * @param string $new_status   New status value
+ * @return bool
+ */
+function update_preorder_status($conn, $preorder_id, $new_status) {
+    $sql = "UPDATE po_preorders SET status = ?, date_updated = NOW() WHERE id = ?";
+    $stmt = db_prepare_execute($conn, $sql, 'si', array($new_status, (int)$preorder_id));
+    if ($stmt === false) return false;
+    mysqli_stmt_close($stmt);
+    return true;
+}
+
+/**
+ * Generate a supplier order for a cycle.
+ * Groups items by supplier, creates po_supplier_orders + po_supplier_order_items.
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID
+ * @param int    $user_id   User generating the order
+ * @return array  Result with success, message
+ */
+function generate_supplier_order($conn, $cycle_id, $user_id) {
+    $items = get_summary_per_item($conn, $cycle_id);
+    if (empty($items)) {
+        return array('success' => false, 'message' => 'No items found for this cycle.');
+    }
+
+    // Group by supplier_id (from po_items)
+    $by_supplier = array();
+    foreach ($items as $item) {
+        // Get supplier_id from po_items
+        $item_row = get_item_by_id($conn, $item['id']);
+        $sup_id = ($item_row && !empty($item_row['supplier_id'])) ? (int)$item_row['supplier_id'] : 0;
+        if (!isset($by_supplier[$sup_id])) {
+            $by_supplier[$sup_id] = array();
+        }
+        $by_supplier[$sup_id][] = $item;
+    }
+
+    db_begin_transaction($conn);
+
+    $created_count = 0;
+    foreach ($by_supplier as $supplier_id => $sup_items) {
+        if ($supplier_id <= 0) continue; // skip items without supplier
+
+        $order_code = generate_supplier_order_code($conn);
+        $total = 0;
+        foreach ($sup_items as $si) {
+            $total += (float)$si['est_total'];
+        }
+
+        $sql = "INSERT INTO po_supplier_orders (order_code, cycle_id, supplier_id, status, total_amount, generated_by, date_created, notes)
+                VALUES (?, ?, ?, 'draft', ?, ?, NOW(), '')";
+        $stmt = db_prepare_execute($conn, $sql, 'siidi', array(
+            $order_code, $cycle_id, $supplier_id, $total, $user_id
+        ));
+        if ($stmt === false) {
+            db_rollback($conn);
+            return array('success' => false, 'message' => 'Failed to create supplier order.');
+        }
+        $so_id = db_insert_id($conn);
+        mysqli_stmt_close($stmt);
+
+        // Insert line items
+        foreach ($sup_items as $si) {
+            $sql2 = "INSERT INTO po_supplier_order_items (supplier_order_id, item_id, total_quantity, unit_price, line_total, ordered_by_count, date_created)
+                     VALUES (?, ?, ?, ?, ?, ?, NOW())";
+            $stmt2 = db_prepare_execute($conn, $sql2, 'iidddi', array(
+                $so_id, (int)$si['id'], (float)$si['total_qty'],
+                (float)$si['unit_price'], (float)$si['est_total'],
+                (int)$si['ordered_by_count']
+            ));
+            if ($stmt2 === false) {
+                db_rollback($conn);
+                return array('success' => false, 'message' => 'Failed to insert supplier order items.');
+            }
+            mysqli_stmt_close($stmt2);
+        }
+        $created_count++;
+    }
+
+    db_commit($conn);
+    return array('success' => true, 'message' => $created_count . ' supplier order(s) generated successfully.', 'count' => $created_count);
+}
+
+/**
+ * Get supplier orders for a cycle.
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID (0 for all)
+ * @return array
+ */
+function get_supplier_orders_for_cycle($conn, $cycle_id = 0) {
+    $sql = "SELECT so.*, s.supplier_name, cy.cycle_code,
+                   u.full_name AS generated_by_name
+            FROM po_supplier_orders so
+            JOIN " . POS_DB . ".supplier s ON s.id = so.supplier_id
+            JOIN po_cycles cy ON cy.id = so.cycle_id
+            LEFT JOIN po_users u ON u.id = so.generated_by";
+
+    $types = '';
+    $params = array();
+    if ($cycle_id > 0) {
+        $sql .= " WHERE so.cycle_id = ?";
+        $types = 'i';
+        $params[] = (int)$cycle_id;
+    }
+    $sql .= " ORDER BY s.supplier_name";
+
+    $stmt = db_prepare_execute($conn, $sql, $types, $params);
+    if ($stmt === false) return array();
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Get items for a specific supplier order.
+ *
+ * @param mysqli $conn              Database connection
+ * @param int    $supplier_order_id po_supplier_orders.id
+ * @return array
+ */
+function get_supplier_order_items($conn, $supplier_order_id) {
+    $sql = "SELECT soi.*, i.item_name, i.item_code, c.category_name, u.unit_abbr
+            FROM po_supplier_order_items soi
+            JOIN po_items i ON i.id = soi.item_id
+            LEFT JOIN po_categories c ON c.id = i.category_id
+            LEFT JOIN po_units u ON u.id = i.unit_id
+            WHERE soi.supplier_order_id = ?
+            ORDER BY i.item_name";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array((int)$supplier_order_id));
+    if ($stmt === false) return array();
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Count unpaid employees (with positive balance).
+ *
+ * @param mysqli $conn  Database connection
+ * @return int
+ */
+function count_unpaid_employees($conn) {
+    $sql = "SELECT COUNT(*) AS cnt FROM po_balances WHERE has_unpaid = 1";
+    $stmt = db_prepare_execute($conn, $sql, '', array());
+    if ($stmt === false) return 0;
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row ? (int)$row['cnt'] : 0;
+}
+
+/**
+ * Count pending supplier orders (draft status) for a cycle.
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID
+ * @return int
+ */
+function count_pending_supplier_orders($conn, $cycle_id) {
+    // Count items that need ordering but haven't been submitted yet
+    $sql = "SELECT COUNT(*) AS cnt FROM po_supplier_orders WHERE cycle_id = ? AND status = 'draft'";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array((int)$cycle_id));
+    if ($stmt === false) return 0;
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row ? (int)$row['cnt'] : 0;
+}
+
+/**
+ * Get the total amount for all priced orders in a cycle.
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID
+ * @return float
+ */
+function get_cycle_total_amount($conn, $cycle_id) {
+    $sql = "SELECT COALESCE(SUM(total_amount), 0) AS total FROM po_preorders WHERE cycle_id = ?";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array((int)$cycle_id));
+    if ($stmt === false) return 0;
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row ? (float)$row['total'] : 0;
+}
+
+/**
+ * Count priced orders for a cycle.
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID
+ * @return int
+ */
+function count_priced_orders($conn, $cycle_id) {
+    $sql = "SELECT COUNT(*) AS cnt FROM po_preorders WHERE cycle_id = ? AND status != 'pending_pricing'";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array((int)$cycle_id));
+    if ($stmt === false) return 0;
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row ? (int)$row['cnt'] : 0;
+}
+
+/**
+ * Submit a supplier order (change status from draft to submitted).
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $order_id  po_supplier_orders.id
+ * @return bool
+ */
+function submit_supplier_order($conn, $order_id) {
+    $sql = "UPDATE po_supplier_orders SET status = 'submitted', date_submitted = NOW() WHERE id = ? AND status = 'draft'";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array((int)$order_id));
+    if ($stmt === false) {
+        return array('success' => false, 'message' => 'Database error submitting supplier order.');
+    }
+    $affected = mysqli_stmt_affected_rows($stmt);
+    mysqli_stmt_close($stmt);
+    if ($affected > 0) {
+        return array('success' => true, 'message' => 'Supplier order submitted.');
+    }
+    return array('success' => false, 'message' => 'Order was not in draft status or not found.');
+}
+
+/**
+ * Mark a supplier order as received.
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $order_id  po_supplier_orders.id
+ * @return bool
+ */
+function receive_supplier_order($conn, $order_id) {
+    $sql = "UPDATE po_supplier_orders SET status = 'received', date_received = NOW() WHERE id = ?";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array((int)$order_id));
+    if ($stmt === false) {
+        return array('success' => false, 'message' => 'Database error receiving supplier order.');
+    }
+    $affected = mysqli_stmt_affected_rows($stmt);
+    mysqli_stmt_close($stmt);
+    if ($affected > 0) {
+        return array('success' => true, 'message' => 'Supplier order marked as received.');
+    }
+    return array('success' => false, 'message' => 'Supplier order not found.');
+}
+
+/**
+ * Get employees with unpaid balances for payment dropdown.
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID
+ * @return array  Employees with outstanding balance for this cycle
+ */
+function get_employees_with_balance($conn, $cycle_id) {
+    $sql = "SELECT po.id AS preorder_id, po.order_code, po.total_amount,
+                   po.employee_id,
+                   e.full_name, e.employee_id AS emp_number,
+                   COALESCE(pay_sum.total_paid, 0) AS total_paid,
+                   po.total_amount - COALESCE(pay_sum.total_paid, 0) AS balance_due
+            FROM po_preorders po
+            JOIN " . POS_DB . ".employees e ON e.id = po.employee_id
+            LEFT JOIN (
+                SELECT preorder_id, SUM(amount) AS total_paid
+                FROM po_payments
+                GROUP BY preorder_id
+            ) pay_sum ON pay_sum.preorder_id = po.id
+            WHERE po.cycle_id = ?
+              AND (po.total_amount - COALESCE(pay_sum.total_paid, 0)) > 0.005
+            ORDER BY e.full_name";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array((int)$cycle_id));
+    if ($stmt === false) return array();
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+
+// ============================================================
+// CANTEEN / FULFILLMENT FUNCTIONS
+// ============================================================
+
+/**
+ * Get fulfillment queue for a cycle (orders with their items).
+ *
+ * @param mysqli $conn         Database connection
+ * @param int    $cycle_id     Cycle ID
+ * @param string $status_filter  'pending', 'released', or '' for all
+ * @return array  Array of orders, each with 'items' sub-array
+ */
+function get_fulfillment_queue($conn, $cycle_id, $status_filter = '') {
+    // Get all orders for cycle that are at 'delivered' or 'fulfilled' status
+    $sql = "SELECT po.id AS preorder_id, po.order_code, po.status AS order_status,
+                   po.item_count, po.employee_id,
+                   e.full_name, e.employee_id AS emp_number,
+                   pu.section_id,
+                   sec.section_name,
+                   f.id AS fulfillment_id, f.status AS fulfill_status,
+                   f.released_by, f.release_date, f.notes AS fulfill_notes,
+                   rel_user.full_name AS released_by_name
+            FROM po_preorders po
+            JOIN " . POS_DB . ".employees e ON e.id = po.employee_id
+            LEFT JOIN po_users pu ON pu.employee_id = po.employee_id AND pu.user_type = 'Employee'
+            LEFT JOIN po_sections sec ON sec.id = pu.section_id
+            LEFT JOIN po_fulfillment f ON f.preorder_id = po.id
+            LEFT JOIN po_users rel_user ON rel_user.id = f.released_by
+            WHERE po.cycle_id = ?
+              AND po.status IN ('delivered', 'fulfilled', 'submitted')";
+
+    $types = 'i';
+    $params = array((int)$cycle_id);
+
+    if ($status_filter === 'pending') {
+        $sql .= " AND (f.id IS NULL OR f.status = 'pending')";
+    } elseif ($status_filter === 'released') {
+        $sql .= " AND f.status = 'released'";
+    }
+
+    $sql .= " ORDER BY COALESCE(f.status, 'pending') ASC, e.full_name";
+
+    $stmt = db_prepare_execute($conn, $sql, $types, $params);
+    if ($stmt === false) return array();
+    $orders = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+
+    // Fetch items for each order
+    foreach ($orders as &$order) {
+        $order['items'] = get_preorder_items($conn, $order['preorder_id']);
+    }
+    unset($order);
+
+    return $orders;
+}
+
+/**
+ * Get fulfillment progress by section for a cycle.
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID
+ * @return array  Array of sections with released/total counts
+ */
+function get_fulfillment_progress($conn, $cycle_id) {
+    $sql = "SELECT sec.section_name,
+                   COUNT(po.id) AS total_orders,
+                   SUM(CASE WHEN f.status = 'released' THEN 1 ELSE 0 END) AS released_orders
+            FROM po_preorders po
+            JOIN " . POS_DB . ".employees e ON e.id = po.employee_id
+            LEFT JOIN po_users pu ON pu.employee_id = po.employee_id AND pu.user_type = 'Employee'
+            LEFT JOIN po_sections sec ON sec.id = pu.section_id
+            LEFT JOIN po_fulfillment f ON f.preorder_id = po.id
+            WHERE po.cycle_id = ?
+              AND po.status IN ('delivered', 'fulfilled', 'submitted')
+            GROUP BY sec.section_name
+            ORDER BY sec.section_name";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array((int)$cycle_id));
+    if ($stmt === false) return array();
+    $rows = db_fetch_all($stmt);
+    mysqli_stmt_close($stmt);
+    return $rows;
+}
+
+/**
+ * Release an order (mark as fulfilled via po_fulfillment).
+ *
+ * @param mysqli $conn         Database connection
+ * @param int    $preorder_id  po_preorders.id
+ * @param int    $released_by  po_users.id
+ * @param string $notes        Optional notes
+ * @return array  Result with success/message
+ */
+function release_order($conn, $preorder_id, $released_by, $notes = '') {
+    // Check if already released
+    $check_sql = "SELECT id, status FROM po_fulfillment WHERE preorder_id = ?";
+    $check = db_prepare_execute($conn, $check_sql, 'i', array((int)$preorder_id));
+    if ($check !== false) {
+        $existing = db_fetch_one($check);
+        mysqli_stmt_close($check);
+        if ($existing && $existing['status'] === 'released') {
+            return array('success' => false, 'message' => 'This order has already been released.');
+        }
+    }
+
+    db_begin_transaction($conn);
+
+    // Upsert fulfillment record
+    if (isset($existing) && $existing) {
+        $sql = "UPDATE po_fulfillment SET status = 'released', released_by = ?, release_date = NOW(), notes = ? WHERE id = ?";
+        $stmt = db_prepare_execute($conn, $sql, 'isi', array($released_by, $notes, (int)$existing['id']));
+    } else {
+        $sql = "INSERT INTO po_fulfillment (preorder_id, status, released_by, release_date, notes, date_created)
+                VALUES (?, 'released', ?, NOW(), ?, NOW())";
+        $stmt = db_prepare_execute($conn, $sql, 'iis', array((int)$preorder_id, $released_by, $notes));
+    }
+
+    if ($stmt === false) {
+        db_rollback($conn);
+        return array('success' => false, 'message' => 'Failed to record fulfillment.');
+    }
+    mysqli_stmt_close($stmt);
+
+    // Update preorder status to fulfilled
+    update_preorder_status($conn, $preorder_id, 'fulfilled');
+
+    db_commit($conn);
+    return array('success' => true, 'message' => 'Order released successfully.');
+}
+
+/**
+ * Get canteen dashboard stats for a cycle.
+ *
+ * @param mysqli $conn      Database connection
+ * @param int    $cycle_id  Cycle ID
+ * @return array  Keys: total_orders, pending_release, released_count, total_items
+ */
+function get_canteen_stats($conn, $cycle_id) {
+    $result = array(
+        'total_orders' => 0,
+        'pending_release' => 0,
+        'released_count' => 0,
+        'total_items' => 0
+    );
+
+    $sql = "SELECT COUNT(po.id) AS total_orders,
+                   SUM(CASE WHEN f.status = 'released' THEN 1 ELSE 0 END) AS released_count,
+                   SUM(po.item_count) AS total_items
+            FROM po_preorders po
+            LEFT JOIN po_fulfillment f ON f.preorder_id = po.id
+            WHERE po.cycle_id = ?
+              AND po.status IN ('delivered', 'fulfilled', 'submitted')";
+    $stmt = db_prepare_execute($conn, $sql, 'i', array((int)$cycle_id));
+    if ($stmt !== false) {
+        $row = db_fetch_one($stmt);
+        mysqli_stmt_close($stmt);
+        if ($row) {
+            $result['total_orders'] = (int)$row['total_orders'];
+            $result['released_count'] = (int)$row['released_count'];
+            $result['total_items'] = (int)$row['total_items'];
+            $result['pending_release'] = $result['total_orders'] - $result['released_count'];
+        }
+    }
+
+    return $result;
+}
+
+/**
+ * Get a fulfillment badge based on fulfillment status.
+ *
+ * @param string $status  Fulfillment status
+ * @return string  HTML badge
+ */
+function fulfillment_badge($status) {
+    global $FULFILL_LABELS;
+    if (isset($FULFILL_LABELS[$status])) {
+        $label = $FULFILL_LABELS[$status]['label'];
+        $class = $FULFILL_LABELS[$status]['class'];
+    } else {
+        $label = ucfirst($status);
+        $class = 'bg-secondary';
+    }
+    return '<span class="badge ' . $class . '">' . htmlspecialchars($label) . '</span>';
+}
+
+/**
+ * Get a supplier order status badge.
+ *
+ * @param string $status  Supplier order status
+ * @return string  HTML badge
+ */
+function so_status_badge($status) {
+    global $SO_LABELS;
+    if (isset($SO_LABELS[$status])) {
+        $label = $SO_LABELS[$status]['label'];
+        $class = $SO_LABELS[$status]['class'];
+    } else {
+        $label = ucfirst($status);
+        $class = 'bg-secondary';
+    }
+    return '<span class="badge ' . $class . '">' . htmlspecialchars($label) . '</span>';
+}
+
+/**
+ * Get a payment method badge.
+ *
+ * @param string $method  Payment method
+ * @return string  HTML badge
+ */
+function payment_method_badge($method) {
+    $colors = array(
+        'Cash' => 'bg-success',
+        'Payroll Deduction' => 'bg-info text-dark',
+        'GCash' => 'bg-warning text-dark'
+    );
+    $class = isset($colors[$method]) ? $colors[$method] : 'bg-secondary';
+    return '<span class="badge ' . $class . '">' . htmlspecialchars($method) . '</span>';
+}
