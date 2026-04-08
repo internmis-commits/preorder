@@ -34,6 +34,13 @@ require_once dirname(__FILE__) . '/../../../includes/sidebar.php';
     <li class="breadcrumb-item active">Employees</li>
 </ol>
 
+<!-- Action Buttons -->
+<div class="mb-3">
+    <a href="manage.php" class="btn btn-primary">
+        <i class="fas fa-user-cog me-1"></i> Manage Pre-Order Accounts
+    </a>
+</div>
+
 <!-- Employees Table -->
 <div class="card mb-4">
     <div class="card-header d-flex justify-content-between align-items-center">

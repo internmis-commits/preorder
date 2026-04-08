@@ -15,10 +15,14 @@ require_once dirname(__FILE__) . '/../../includes/functions.php';
 
 // --- Check for active cycle ---
 $cycle = get_active_cycle($conn);
-$can_order = ($cycle && $cycle['status'] === 'open');
 
 $employee_id = get_current_employee_id();
 $user_id     = get_current_user_id();
+$ordering_state = ($cycle && $employee_id)
+    ? can_employee_order($conn, $employee_id, (int)$cycle['id'])
+    : array('can_order' => false, 'blocked_by' => '', 'reason' => 'There is no open ordering cycle at this time.', 'balance_amount' => 0, 'unpaid_total' => 0, 'cycle' => null, 'cutoff_passed' => false);
+$can_order = ($cycle && !empty($ordering_state['can_order']));
+$balance_row = $employee_id ? get_employee_balance($conn, $employee_id) : null;
 
 // --- Categories & Items from DB ---
 $categories = get_active_categories($conn);
@@ -42,8 +46,15 @@ $is_edit = false;
 if ($cycle && $employee_id) {
     $existing_order = get_employee_preorder($conn, $employee_id, (int)$cycle['id']);
     if ($existing_order) {
-        $is_edit = true;
-        $existing_items = get_preorder_items($conn, (int)$existing_order['id']);
+        if ($existing_order['status'] === 'pending_pricing') {
+            $is_edit = true;
+            $existing_items = get_preorder_items($conn, (int)$existing_order['id']);
+        } else {
+            $can_order = false;
+            $ordering_state['can_order'] = false;
+            $ordering_state['blocked_by'] = 'status';
+            $ordering_state['reason'] = 'Your current pre-order can no longer be edited because it is already in ' . $existing_order['status'] . ' status.';
+        }
     }
 }
 
@@ -74,8 +85,22 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
 <div class="card mb-4">
     <div class="card-body text-center py-5">
         <i class="fas fa-calendar-times fa-3x text-muted mb-3"></i>
-        <h5>Pre-Ordering is Closed</h5>
-        <p class="text-muted">There is no open ordering cycle at this time. Please wait for a new cycle to be opened by the admin.</p>
+        <h5><?php echo in_array($ordering_state['blocked_by'], array('balance', 'debt', 'status')) ? 'Ordering Temporarily Blocked' : 'Pre-Ordering is Closed'; ?></h5>
+        <p class="text-muted">
+            <?php if ($ordering_state['blocked_by'] === 'balance' && $balance_row): ?>
+            You have an unpaid balance of <strong><?php echo format_peso($balance_row['balance']); ?></strong>.
+            Please settle your account before placing a new pre-order.
+            <?php elseif ($ordering_state['blocked_by'] === 'debt'): ?>
+            <?php echo esc($ordering_state['reason']); ?>
+            <?php elseif ($ordering_state['blocked_by'] === 'cutoff' && $cycle): ?>
+            Ordering for cycle <strong><?php echo esc($cycle['cycle_code']); ?></strong> is closed because the cutoff of
+            <strong><?php echo format_date($cycle['cutoff_date'], 'l, M d, Y h:i A'); ?></strong> has passed.
+            <?php elseif ($ordering_state['blocked_by'] === 'status'): ?>
+            <?php echo esc($ordering_state['reason']); ?>
+            <?php else: ?>
+            There is no open ordering cycle at this time. Please wait for a new cycle to be opened by the admin.
+            <?php endif; ?>
+        </p>
         <a href="dashboard.php" class="btn btn-outline-secondary">
             <i class="fas fa-arrow-left me-1"></i> Back to Dashboard
         </a>
@@ -98,6 +123,7 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
 </div>
 
 <form method="post" action="process_order.php" id="preorderForm">
+    <?php echo csrf_token_field(); ?>
     <input type="hidden" name="action" value="<?php echo $is_edit ? 'update' : 'create'; ?>" />
     <input type="hidden" name="cycle_id" value="<?php echo (int)$cycle['id']; ?>" />
     <?php if ($is_edit): ?>
@@ -116,8 +142,21 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
                 <div class="card-body">
                     <!-- Category -->
                     <div class="mb-3">
-                        <label for="selectCategory" class="form-label fw-bold">Category</label>
-                        <select class="form-select" id="selectCategory">
+                        <label for="categorySearch" class="form-label fw-bold">Category</label>
+                        <div class="position-relative">
+                            <div class="input-group">
+                                <input type="text" class="form-control" id="categorySearch"
+                                       placeholder="Type or select a category" autocomplete="off" />
+                                <button type="button" class="btn btn-outline-secondary" id="btnToggleCategory"
+                                        title="Show category options" aria-label="Show category options">
+                                    <i class="fas fa-chevron-down"></i>
+                                </button>
+                            </div>
+                            <div class="list-group position-absolute top-100 start-0 w-100 shadow-sm d-none"
+                                 id="categorySuggestions"
+                                 style="z-index: 1050; max-height: 220px; overflow-y: auto;"></div>
+                        </div>
+                        <select class="form-select d-none" id="selectCategory">
                             <option value="">— All Categories —</option>
                             <?php foreach ($categories as $cat): ?>
                             <option value="<?php echo (int)$cat['id']; ?>"><?php echo esc($cat['category_name']); ?></option>
@@ -126,8 +165,21 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
                     </div>
                     <!-- Item -->
                     <div class="mb-3">
-                        <label for="selectItem" class="form-label fw-bold">Item</label>
-                        <select class="form-select" id="selectItem">
+                        <label for="itemSearch" class="form-label fw-bold">Item</label>
+                        <div class="position-relative">
+                            <div class="input-group">
+                                <input type="text" class="form-control" id="itemSearch"
+                                       placeholder="Type or select an item" autocomplete="off" />
+                                <button type="button" class="btn btn-outline-secondary" id="btnToggleItem"
+                                        title="Show item options" aria-label="Show item options">
+                                    <i class="fas fa-chevron-down"></i>
+                                </button>
+                            </div>
+                            <div class="list-group position-absolute top-100 start-0 w-100 shadow-sm d-none"
+                                 id="itemSuggestions"
+                                 style="z-index: 1050; max-height: 220px; overflow-y: auto;"></div>
+                        </div>
+                        <select class="form-select d-none" id="selectItem">
                             <option value="">— Select Item —</option>
                             <?php foreach ($items as $it): ?>
                             <option value="<?php echo (int)$it['id']; ?>"
@@ -161,7 +213,7 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
                 <div class="card-body small">
                     <i class="fas fa-info-circle text-primary me-1"></i>
                     <strong>Note:</strong> Prices are not shown during ordering.
-                    Admin will assign prices after the cutoff date.
+                    Accounting will assign prices after the cutoff date.
                     You will see the computed amount once pricing is done.
                 </div>
             </div>

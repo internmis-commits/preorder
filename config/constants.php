@@ -10,7 +10,7 @@
 // ============================================================
 // BASE PATH (used by includes for asset references)
 // ============================================================
-define('BASE_URL', '/pre-order');
+define('BASE_URL', '/pre-order2');
 
 // ============================================================
 // USER ROLES
@@ -33,17 +33,24 @@ define('STATUS_DELIVERED', 'delivered');
 define('STATUS_FULFILLED', 'fulfilled');
 define('STATUS_UNPAID', 'unpaid');
 define('STATUS_CLOSED', 'closed');
+define('STATUS_CANCELLED', 'cancelled');
 
 // ============================================================
 // CYCLE STATUSES
+// Flow: open → closed → supplier_ordered → received → priced → actuals_encoded → completed
 // ============================================================
 define('CYCLE_OPEN', 'open');
 define('CYCLE_CLOSED', 'closed');
-define('CYCLE_PRICING', 'pricing');
+define('CYCLE_SUPPLIER_ORDERED', 'supplier_ordered');
+define('CYCLE_RECEIVED', 'received');
 define('CYCLE_PRICED', 'priced');
+define('CYCLE_ACTUALS_ENCODED', 'actuals_encoded');
+define('CYCLE_COMPLETED', 'completed');
+
+// Backward-compat aliases for old constants (safe to remove once verified)
+define('CYCLE_PRICING', 'pricing');
 define('CYCLE_SUBMITTED', 'submitted');
 define('CYCLE_DELIVERED', 'delivered');
-define('CYCLE_COMPLETED', 'completed');
 
 // ============================================================
 // SUPPLIER ORDER STATUSES
@@ -83,13 +90,17 @@ $STATUS_LABELS = array(
 );
 
 $CYCLE_LABELS = array(
-    'open'      => array('label' => 'Open',      'class' => 'bg-success'),
-    'closed'    => array('label' => 'Closed',     'class' => 'bg-secondary'),
-    'pricing'   => array('label' => 'Pricing',    'class' => 'bg-warning text-dark'),
-    'priced'    => array('label' => 'Priced',     'class' => 'bg-info text-white'),
-    'submitted' => array('label' => 'Submitted',  'class' => 'bg-primary'),
-    'delivered' => array('label' => 'Delivered',   'class' => 'bg-primary'),
-    'completed' => array('label' => 'Completed',   'class' => 'bg-secondary')
+    'open'              => array('label' => 'Open',              'class' => 'bg-success'),
+    'closed'            => array('label' => 'Closed',            'class' => 'bg-secondary'),
+    'supplier_ordered'  => array('label' => 'Supplier Ordered',  'class' => 'bg-info text-white'),
+    'received'          => array('label' => 'Received',          'class' => 'bg-primary'),
+    'priced'            => array('label' => 'Priced',            'class' => 'bg-warning text-dark'),
+    'actuals_encoded'   => array('label' => 'Actuals Encoded',   'class' => 'bg-info text-white'),
+    'completed'         => array('label' => 'Completed',         'class' => 'bg-secondary'),
+    // Legacy statuses (for existing data with old values)
+    'pricing'           => array('label' => 'Pricing',           'class' => 'bg-warning text-dark'),
+    'submitted'         => array('label' => 'Submitted',         'class' => 'bg-primary'),
+    'delivered'         => array('label' => 'Delivered',          'class' => 'bg-primary')
 );
 
 $SO_LABELS = array(

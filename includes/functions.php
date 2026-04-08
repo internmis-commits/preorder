@@ -24,6 +24,7 @@
 $fn_dir = dirname(__FILE__) . '/fn/';
 
 require_once $fn_dir . 'code_generators.php';
+require_once $fn_dir . 'workflow_rules.php';
 require_once $fn_dir . 'cycle_functions.php';
 require_once $fn_dir . 'item_functions.php';
 require_once $fn_dir . 'employee_functions.php';
@@ -32,5 +33,8 @@ require_once $fn_dir . 'preorder_functions.php';
 require_once $fn_dir . 'balance_functions.php';
 require_once $fn_dir . 'accounting_functions.php';
 require_once $fn_dir . 'canteen_functions.php';
+require_once $fn_dir . 'delivery_functions.php';
+require_once $fn_dir . 'debt_functions.php';
+require_once $fn_dir . 'monitoring_functions.php';
 require_once $fn_dir . 'helpers.php';
 

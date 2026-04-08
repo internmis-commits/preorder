@@ -14,12 +14,17 @@
 // ============================================================
 // DATABASE CREDENTIALS
 // ============================================================
-define('DB_HOST', '127.0.0.1');
-define('DB_USER', 'root');
-define('DB_PASS', '');
-define('DB_NAME', 'preorder');
-define('DB_PORT', 3306);
-define('DB_CHARSET', 'utf8');
+// Override these via config/db_credentials.php for production.
+// Create that file with define() overrides — it is gitignored.
+if (file_exists(dirname(__FILE__) . '/db_credentials.php')) {
+    require_once dirname(__FILE__) . '/db_credentials.php';
+}
+if (!defined('DB_HOST'))    define('DB_HOST', '127.0.0.1');
+if (!defined('DB_USER'))    define('DB_USER', 'root');
+if (!defined('DB_PASS'))    define('DB_PASS', '');
+if (!defined('DB_NAME'))    define('DB_NAME', 'preorder');
+if (!defined('DB_PORT'))    define('DB_PORT', 3306);
+if (!defined('DB_CHARSET')) define('DB_CHARSET', 'utf8');
 
 // POS database name (for cross-database queries to employees/supplier tables)
 define('POS_DB', 'grocery_pos_db');

@@ -6,7 +6,7 @@
  */
 require_once dirname(__FILE__) . '/../../../config/session.php';
 require_once dirname(__FILE__) . '/../../../includes/auth_check.php';
-require_admin();
+require_accounting();
 
 require_once dirname(__FILE__) . '/../../../config/database.php';
 require_once dirname(__FILE__) . '/../../../includes/functions.php';
@@ -14,11 +14,11 @@ require_once dirname(__FILE__) . '/../../../includes/functions.php';
 // --- Get active or pricing-stage cycle ---
 $cycle = get_active_cycle($conn);
 
-// If no open cycle, check for one in pricing stage
+// If no open cycle, check for one in received or priced stage (pricing happens after goods arrive)
 if (!$cycle) {
     $stmt = db_prepare_execute($conn,
-        "SELECT * FROM po_cycles WHERE status = 'pricing' ORDER BY start_date DESC LIMIT 1",
-        '', array());
+        "SELECT * FROM po_cycles WHERE status IN (?, ?, ?) ORDER BY FIELD(status, 'received', 'priced', 'pricing') LIMIT 1",
+        'sss', array(CYCLE_RECEIVED, CYCLE_PRICED, CYCLE_PRICING));
     if ($stmt !== false) {
         $cycle = db_fetch_one($stmt);
         mysqli_stmt_close($stmt);
@@ -33,7 +33,7 @@ if ($cycle) {
 $page_title   = 'Set Prices';
 $current_role  = get_current_user_type();
 $current_user  = get_current_user_name();
-$active_page   = 'admin_prices';
+$active_page   = 'acct_prices';
 
 require_once dirname(__FILE__) . '/../../../includes/header.php';
 require_once dirname(__FILE__) . '/../../../includes/sidebar.php';
@@ -47,9 +47,16 @@ require_once dirname(__FILE__) . '/../../../includes/sidebar.php';
     <i class="fas fa-tags me-2"></i>Set Prices
 </h1>
 <ol class="breadcrumb mb-4">
-    <li class="breadcrumb-item"><a href="../dashboard.php">Dashboard</a></li>
+    <li class="breadcrumb-item"><a href="<?php echo BASE_URL . '/modules/accounting/dashboard.php'; ?>">Dashboard</a></li>
     <li class="breadcrumb-item active">Set Prices<?php echo $cycle ? ' — ' . esc($cycle['cycle_code']) : ''; ?></li>
 </ol>
+
+<!-- Link to price history -->
+<div class="mb-3">
+    <a href="price_history.php" class="btn btn-outline-secondary btn-sm">
+        <i class="fas fa-history me-1"></i> View Price History
+    </a>
+</div>
 
 <?php if (!$cycle): ?>
 <!-- No Active Cycle -->
@@ -89,7 +96,8 @@ require_once dirname(__FILE__) . '/../../../includes/sidebar.php';
     <div>
         <strong><?php echo count($pricing_items); ?> items</strong> need pricing for cycle
         <strong><?php echo esc($cycle['cycle_code']); ?></strong>.
-        Set all prices below, then click <strong>"Save All Prices"</strong>.
+        Last recorded supplier prices and markups are pre-filled when available.
+        Review the rows below, update only what changed, then click <strong>"Save All Prices"</strong>.
     </div>
 </div>
 
@@ -102,7 +110,22 @@ require_once dirname(__FILE__) . '/../../../includes/sidebar.php';
     </div>
     <div class="card-body">
         <form method="post" action="process_prices.php">
+            <?php echo csrf_token_field(); ?>
             <input type="hidden" name="cycle_id" value="<?php echo (int)$cycle['id']; ?>" />
+            <div class="row g-3 mb-3">
+                <div class="col-md-4">
+                    <label for="global_markup" class="form-label fw-bold">Global Markup (&#8369;)</label>
+                    <input type="number" class="form-control form-control-sm" id="global_markup" name="global_markup"
+                           min="0" step="0.01" value="0.00" />
+                    <div class="form-text">Used when an item-specific markup is left blank.</div>
+                </div>
+                <div class="col-md-8 d-flex align-items-end">
+                    <div class="small text-muted">
+                        Selling price is computed as <strong>SRP = Supplier Price + Markup</strong>.
+                        The legacy price column is kept in sync with SRP for backward compatibility.
+                    </div>
+                </div>
+            </div>
             <div class="table-responsive">
                 <table class="table table-hover table-bordered mb-0">
                     <thead class="table-light">
@@ -112,12 +135,39 @@ require_once dirname(__FILE__) . '/../../../includes/sidebar.php';
                             <th>Category</th>
                             <th class="text-end">Total Demand</th>
                             <th>Unit</th>
-                            <th class="text-end" style="width:160px">Price (&#8369;)</th>
+                            <th class="text-end" style="width:160px">Supplier Price (&#8369;)</th>
+                            <th class="text-end" style="width:140px">Markup (&#8369;)</th>
+                            <th class="text-end" style="width:160px">SRP (&#8369;)</th>
                             <th>Status</th>
                         </tr>
                     </thead>
                     <tbody>
                         <?php $row_num = 0; foreach ($pricing_items as $pi): $row_num++; ?>
+                        <?php
+                            $has_current_price = !empty($pi['price_id']);
+                            $has_last_price = !empty($pi['last_price_id']) && (float)$pi['last_supplier_price'] > 0;
+                            $display_supplier_price = $has_current_price
+                                ? (float)$pi['current_supplier_price']
+                                : ($has_last_price ? (float)$pi['last_supplier_price'] : 0);
+                            $display_markup = $has_current_price
+                                ? (float)$pi['current_markup']
+                                : (($has_last_price && (float)$pi['last_markup'] > 0) ? (float)$pi['last_markup'] : 0);
+                            $display_srp = $has_current_price
+                                ? (float)$pi['current_srp']
+                                : (($display_supplier_price > 0) ? ($display_supplier_price + $display_markup) : 0);
+                            $status_label = 'Pending';
+                            $status_class = 'bg-warning text-dark';
+                            if ($has_current_price) {
+                                $status_label = 'Saved';
+                                $status_class = 'bg-success';
+                            } elseif ($has_last_price) {
+                                $status_label = 'Pre-filled';
+                                $status_class = 'bg-info text-white';
+                            }
+                            $uses_custom_markup = $has_current_price
+                                ? ((float)$pi['current_markup'] > 0)
+                                : (($has_last_price && (float)$pi['last_markup'] > 0));
+                        ?>
                         <tr>
                             <td><?php echo $row_num; ?></td>
                             <td class="fw-bold"><?php echo esc($pi['item_name']); ?></td>
@@ -126,16 +176,39 @@ require_once dirname(__FILE__) . '/../../../includes/sidebar.php';
                             <td><?php echo esc($pi['unit_abbr']); ?></td>
                             <td>
                                 <input type="number" class="form-control form-control-sm text-end"
-                                       name="prices[<?php echo (int)$pi['item_id']; ?>]"
+                                       name="supplier_prices[<?php echo (int)$pi['item_id']; ?>]"
+                                       data-role="supplier-price"
+                                       data-item-id="<?php echo (int)$pi['item_id']; ?>"
                                        step="0.01" min="0" placeholder="0.00"
-                                       value="<?php echo $pi['current_price'] ? number_format((float)$pi['current_price'], 2, '.', '') : ''; ?>" />
+                                       value="<?php echo $display_supplier_price > 0 ? number_format($display_supplier_price, 2, '.', '') : ''; ?>" />
+                                <input type="hidden" name="prices[<?php echo (int)$pi['item_id']; ?>]"
+                                       value="<?php echo $display_srp > 0 ? number_format($display_srp, 2, '.', '') : ''; ?>" />
                             </td>
                             <td>
-                                <?php if ($pi['current_price']): ?>
-                                    <span class="badge bg-success">Set</span>
-                                <?php else: ?>
-                                    <span class="badge bg-warning text-dark">Pending</span>
-                                <?php endif; ?>
+                                <div class="input-group input-group-sm">
+                                    <input type="number" class="form-control form-control-sm text-end"
+                                           name="markups[<?php echo (int)$pi['item_id']; ?>]"
+                                           data-role="markup"
+                                           data-item-id="<?php echo (int)$pi['item_id']; ?>"
+                                           data-custom="<?php echo $uses_custom_markup ? '1' : '0'; ?>"
+                                           step="0.01" min="0" placeholder="Use global"
+                                           value="<?php echo $display_markup > 0 ? number_format($display_markup, 2, '.', '') : ''; ?>" />
+                                    <button type="button" class="btn btn-outline-secondary" data-role="reset-markup"
+                                            data-item-id="<?php echo (int)$pi['item_id']; ?>"
+                                            title="Reset to Global Markup" style="display:<?php echo $uses_custom_markup ? '' : 'none'; ?>;">
+                                        <i class="fas fa-undo"></i>
+                                    </button>
+                                </div>
+                            </td>
+                            <td>
+                                <input type="text" class="form-control form-control-sm text-end bg-light"
+                                       data-role="srp-preview"
+                                       data-item-id="<?php echo (int)$pi['item_id']; ?>"
+                                       value="<?php echo $display_srp > 0 ? number_format($display_srp, 2, '.', '') : ''; ?>"
+                                       readonly />
+                            </td>
+                            <td>
+                                <span class="badge <?php echo $status_class; ?>"><?php echo $status_label; ?></span>
                             </td>
                         </tr>
                         <?php endforeach; ?>
@@ -150,6 +223,106 @@ require_once dirname(__FILE__) . '/../../../includes/sidebar.php';
         </form>
     </div>
 </div>
+<?php endif; ?>
+
+<?php if ($cycle && !empty($pricing_items)): ?>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    var globalMarkupInput = document.getElementById('global_markup');
+
+    function toNumber(value) {
+        var parsed = parseFloat(value);
+        return isNaN(parsed) ? 0 : parsed;
+    }
+
+    /** Show/hide the per-row reset button based on custom flag */
+    function syncResetButton(itemId) {
+        var markupInput = document.querySelector('[data-role="markup"][data-item-id="' + itemId + '"]');
+        var resetBtn = document.querySelector('[data-role="reset-markup"][data-item-id="' + itemId + '"]');
+        if (!markupInput || !resetBtn) return;
+        resetBtn.style.display = (markupInput.getAttribute('data-custom') === '1') ? '' : 'none';
+    }
+
+    function updateRow(itemId) {
+        var supplierInput = document.querySelector('[data-role="supplier-price"][data-item-id="' + itemId + '"]');
+        var markupInput = document.querySelector('[data-role="markup"][data-item-id="' + itemId + '"]');
+        var previewInput = document.querySelector('[data-role="srp-preview"][data-item-id="' + itemId + '"]');
+        var legacyInput = document.querySelector('input[name="prices[' + itemId + ']"]');
+
+        if (!supplierInput || !markupInput || !previewInput || !legacyInput) return;
+
+        var supplierPrice = toNumber(supplierInput.value);
+        var markupValue = toNumber(markupInput.value);
+        var srp = supplierPrice + markupValue;
+
+        previewInput.value = srp > 0 ? srp.toFixed(2) : '';
+        legacyInput.value = srp > 0 ? srp.toFixed(2) : '';
+    }
+
+    /** Apply global markup to all non-custom rows and recalculate */
+    function applyGlobalMarkup() {
+        var globalVal = toNumber(globalMarkupInput.value);
+        var markupInputs = document.querySelectorAll('[data-role="markup"]');
+        for (var i = 0; i < markupInputs.length; i++) {
+            var inp = markupInputs[i];
+            if (inp.getAttribute('data-custom') !== '1') {
+                inp.value = globalVal > 0 ? globalVal.toFixed(2) : '0.00';
+            }
+            updateRow(inp.getAttribute('data-item-id'));
+        }
+    }
+
+    function refreshAllRows() {
+        var supplierInputs = document.querySelectorAll('[data-role="supplier-price"]');
+        for (var i = 0; i < supplierInputs.length; i++) {
+            var itemId = supplierInputs[i].getAttribute('data-item-id');
+            syncResetButton(itemId);
+            updateRow(itemId);
+        }
+    }
+
+    // Global markup change: auto-fill non-custom rows
+    if (globalMarkupInput) {
+        globalMarkupInput.addEventListener('input', applyGlobalMarkup);
+    }
+
+    // Supplier price row input
+    var supplierInputs = document.querySelectorAll('[data-role="supplier-price"]');
+    for (var i = 0; i < supplierInputs.length; i++) {
+        supplierInputs[i].addEventListener('input', function () {
+            updateRow(this.getAttribute('data-item-id'));
+        });
+    }
+
+    // Markup row manual edit: mark as custom override
+    var markupInputs = document.querySelectorAll('[data-role="markup"]');
+    for (var i = 0; i < markupInputs.length; i++) {
+        markupInputs[i].addEventListener('input', function () {
+            this.setAttribute('data-custom', '1');
+            var itemId = this.getAttribute('data-item-id');
+            syncResetButton(itemId);
+            updateRow(itemId);
+        });
+    }
+
+    // Per-row "Reset to Global" buttons
+    var resetBtns = document.querySelectorAll('[data-role="reset-markup"]');
+    for (var i = 0; i < resetBtns.length; i++) {
+        resetBtns[i].addEventListener('click', function () {
+            var itemId = this.getAttribute('data-item-id');
+            var inp = document.querySelector('[data-role="markup"][data-item-id="' + itemId + '"]');
+            if (!inp) return;
+            inp.setAttribute('data-custom', '0');
+            var globalVal = toNumber(globalMarkupInput.value);
+            inp.value = globalVal > 0 ? globalVal.toFixed(2) : '0.00';
+            syncResetButton(itemId);
+            updateRow(itemId);
+        });
+    }
+
+    refreshAllRows();
+});
+</script>
 <?php endif; ?>
 
 <?php require_once dirname(__FILE__) . '/../../../includes/footer.php'; ?>

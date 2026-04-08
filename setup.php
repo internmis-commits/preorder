@@ -36,6 +36,9 @@ require_once dirname(__FILE__) . '/config/database.php';
 <head>
     <meta charset="utf-8" />
     <title>Pre-Order System — Database Setup</title>
+    <link rel="icon" type="image/png" href="<?php echo BASE_URL; ?>/assets/image/logo.png" />
+    <link rel="shortcut icon" type="image/png" href="<?php echo BASE_URL; ?>/assets/image/logo.png" />
+    <link rel="apple-touch-icon" href="<?php echo BASE_URL; ?>/assets/image/logo.png" />
     <style>
         body { font-family: 'Segoe UI', Arial, sans-serif; max-width: 800px; margin: 40px auto; padding: 0 20px; background: #f8f9fa; color: #333; }
         h1 { color: #0d6efd; border-bottom: 2px solid #0d6efd; padding-bottom: 10px; }

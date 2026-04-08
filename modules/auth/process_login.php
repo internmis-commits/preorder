@@ -29,9 +29,44 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 // ============================================================
-// CSRF — basic referrer check (no token yet for simplicity)
+// CSRF — token validation
 // ============================================================
-// Future: add CSRF token validation here
+$csrf_token = isset($_POST['_csrf_token']) ? $_POST['_csrf_token'] : '';
+if (!validate_csrf_token($csrf_token)) {
+    set_flash('error', 'Invalid request. Please try again.');
+    header('Location: ' . BASE_URL . '/login.php');
+    exit;
+}
+
+// Regenerate CSRF token after validation to prevent token reuse
+regenerate_csrf_token();
+
+// ============================================================
+// RATE LIMITING — prevent brute-force login attempts
+// ============================================================
+$max_attempts = 5;
+$lockout_seconds = 300; // 5 minutes
+
+if (!isset($_SESSION['po_login_attempts'])) {
+    $_SESSION['po_login_attempts'] = 0;
+    $_SESSION['po_login_first_attempt'] = time();
+}
+
+// Reset window if lockout period has passed
+if (isset($_SESSION['po_login_lockout_until']) && time() >= $_SESSION['po_login_lockout_until']) {
+    unset($_SESSION['po_login_lockout_until']);
+    $_SESSION['po_login_attempts'] = 0;
+    $_SESSION['po_login_first_attempt'] = time();
+}
+
+// Check if currently locked out
+if (isset($_SESSION['po_login_lockout_until']) && time() < $_SESSION['po_login_lockout_until']) {
+    $remaining = (int)($_SESSION['po_login_lockout_until'] - time());
+    $minutes = (int)ceil($remaining / 60);
+    set_flash('error', 'Too many failed login attempts. Please try again in ' . $minutes . ' minute(s).');
+    header('Location: ' . BASE_URL . '/login.php');
+    exit;
+}
 
 // ============================================================
 // SANITIZE INPUT
@@ -43,6 +78,7 @@ $password = isset($_POST['password']) ? $_POST['password'] : '';
 // VALIDATE
 // ============================================================
 if (empty($username) || empty($password)) {
+    logActivity($conn, null, 'Unknown', 'Login Failed', 'auth', 'Login failed due to missing username or password', null);
     set_flash('error', 'Please enter both username and password.');
     header('Location: ' . BASE_URL . '/login.php');
     exit;
@@ -50,6 +86,7 @@ if (empty($username) || empty($password)) {
 
 // Prevent overly long inputs
 if (strlen($username) > 100 || strlen($password) > 255) {
+    logActivity($conn, null, 'Unknown', 'Login Failed', 'auth', 'Login failed due to invalid credential length', null);
     set_flash('error', 'Invalid credentials.');
     header('Location: ' . BASE_URL . '/login.php');
     exit;
@@ -79,6 +116,11 @@ mysqli_stmt_close($stmt);
 // ============================================================
 if (!$user) {
     // Generic message to avoid username enumeration
+    logActivity($conn, null, 'Unknown', 'Login Failed', 'auth', 'Login failed: invalid username or password', $username);
+    $_SESSION['po_login_attempts'] = isset($_SESSION['po_login_attempts']) ? $_SESSION['po_login_attempts'] + 1 : 1;
+    if ($_SESSION['po_login_attempts'] >= $max_attempts) {
+        $_SESSION['po_login_lockout_until'] = time() + $lockout_seconds;
+    }
     set_flash('error', 'Invalid username or password.');
     header('Location: ' . BASE_URL . '/login.php');
     exit;
@@ -88,6 +130,7 @@ if (!$user) {
 // CHECK ACCOUNT STATUS
 // ============================================================
 if ((int)$user['status'] !== 1) {
+    logActivity($conn, (int)$user['id'], (string)$user['user_type'], 'Login Failed', 'auth', 'Login blocked: account deactivated', (string)$user['id']);
     set_flash('error', 'Your account has been deactivated. Contact the administrator.');
     header('Location: ' . BASE_URL . '/login.php');
     exit;
@@ -97,6 +140,11 @@ if ((int)$user['status'] !== 1) {
 // VERIFY PASSWORD
 // ============================================================
 if (!password_verify($password, $user['password'])) {
+    logActivity($conn, (int)$user['id'], (string)$user['user_type'], 'Login Failed', 'auth', 'Login failed: invalid username or password', (string)$user['id']);
+    $_SESSION['po_login_attempts'] = isset($_SESSION['po_login_attempts']) ? $_SESSION['po_login_attempts'] + 1 : 1;
+    if ($_SESSION['po_login_attempts'] >= $max_attempts) {
+        $_SESSION['po_login_lockout_until'] = time() + $lockout_seconds;
+    }
     set_flash('error', 'Invalid username or password.');
     header('Location: ' . BASE_URL . '/login.php');
     exit;
@@ -106,6 +154,11 @@ if (!password_verify($password, $user['password'])) {
 // LOGIN SUCCESS — SET SESSION
 // ============================================================
 set_login_session($user);
+
+// Reset rate limiting on success
+unset($_SESSION['po_login_attempts']);
+unset($_SESSION['po_login_first_attempt']);
+unset($_SESSION['po_login_lockout_until']);
 
 // Update last login timestamp
 $update_sql = "UPDATE po_users SET last_login = NOW() WHERE id = ?";

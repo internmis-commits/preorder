@@ -45,7 +45,7 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
 <?php echo render_flash_messages(); ?>
 
 <?php if (!$cycle): ?>
-<div class="alert alert-info"><i class="fas fa-info-circle me-1"></i> No cycles found. The Admin must create an ordering cycle first.</div>
+<div class="alert alert-info"><i class="fas fa-info-circle me-1"></i> No cycles found. Accounting must create an ordering cycle first.</div>
 <?php else: ?>
 
 <!-- ===== STAT CARDS ===== -->

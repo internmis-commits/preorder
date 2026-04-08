@@ -87,6 +87,13 @@ function require_admin_or_accounting() {
 }
 
 /**
+ * Check if the current user is accounting OR canteen (shared payment access).
+ */
+function require_accounting_or_canteen() {
+    check_role(array(ROLE_ACCOUNTING, ROLE_CANTEEN));
+}
+
+/**
  * Get the dashboard URL for a given role.
  *
  * @param string $user_type  Role/user_type value

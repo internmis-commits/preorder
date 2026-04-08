@@ -68,13 +68,39 @@ function generate_item_code($conn) {
 
 /**
  * Generate next cycle code based on year and week number.
+ * If $conn is supplied, checks for uniqueness and appends -2, -3, etc. on collision.
  *
- * @param string $start_date  Cycle start date (Y-m-d)
+ * @param string      $start_date  Cycle start date (Y-m-d)
+ * @param mysqli|null $conn        Optional DB connection for duplicate check
  * @return string  Cycle code like WK-2026-09
  */
-function generate_cycle_code($start_date) {
+function generate_cycle_code($start_date, $conn = null) {
     $timestamp = strtotime($start_date);
     $year = date('Y', $timestamp);
     $week = date('W', $timestamp);
-    return 'WK-' . $year . '-' . str_pad($week, 2, '0', STR_PAD_LEFT);
+    $base_code = 'WK-' . $year . '-' . str_pad($week, 2, '0', STR_PAD_LEFT);
+
+    if ($conn === null) {
+        return $base_code;
+    }
+
+    // Check for duplicates and append suffix if needed
+    $code   = $base_code;
+    $suffix = 2;
+    while (true) {
+        $stmt = db_prepare_execute($conn,
+            "SELECT id FROM po_cycles WHERE cycle_code = ? LIMIT 1",
+            's', array($code));
+        if ($stmt === false) {
+            break; // DB error: return current code and let the caller handle it
+        }
+        $row = db_fetch_one($stmt);
+        mysqli_stmt_close($stmt);
+        if ($row === null) {
+            break; // Code is available
+        }
+        $code = $base_code . '-' . $suffix;
+        $suffix++;
+    }
+    return $code;
 }

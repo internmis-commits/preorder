@@ -92,6 +92,7 @@ require_once dirname(__FILE__) . '/../../../includes/sidebar.php';
                         <?php if ($item['status'] == 1): ?>
                         <form method="post" action="process.php" class="d-inline"
                               onsubmit="return confirm('Deactivate this item?');">
+                            <?php echo csrf_token_field(); ?>
                             <input type="hidden" name="action" value="toggle" />
                             <input type="hidden" name="item_id" value="<?php echo (int)$item['id']; ?>" />
                             <input type="hidden" name="new_status" value="0" />
@@ -101,6 +102,7 @@ require_once dirname(__FILE__) . '/../../../includes/sidebar.php';
                         </form>
                         <?php else: ?>
                         <form method="post" action="process.php" class="d-inline">
+                            <?php echo csrf_token_field(); ?>
                             <input type="hidden" name="action" value="toggle" />
                             <input type="hidden" name="item_id" value="<?php echo (int)$item['id']; ?>" />
                             <input type="hidden" name="new_status" value="1" />
@@ -122,6 +124,7 @@ require_once dirname(__FILE__) . '/../../../includes/sidebar.php';
     <div class="modal-dialog">
         <div class="modal-content">
             <form method="post" action="process.php">
+                <?php echo csrf_token_field(); ?>
                 <input type="hidden" name="action" value="add" />
                 <div class="modal-header bg-primary text-white">
                     <h5 class="modal-title" id="addItemModalLabel">
@@ -182,6 +185,7 @@ require_once dirname(__FILE__) . '/../../../includes/sidebar.php';
     <div class="modal-dialog">
         <div class="modal-content">
             <form method="post" action="process.php">
+                <?php echo csrf_token_field(); ?>
                 <input type="hidden" name="action" value="edit" />
                 <input type="hidden" name="item_id" id="edit_item_id" />
                 <div class="modal-header bg-warning">

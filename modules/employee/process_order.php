@@ -19,6 +19,14 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     exit;
 }
 
+// CSRF validation
+$csrf_token = isset($_POST['_csrf_token']) ? $_POST['_csrf_token'] : '';
+if (!validate_csrf_token($csrf_token)) {
+    set_flash('error', 'Invalid request token. Please try again.');
+    header('Location: ' . $redirect);
+    exit;
+}
+
 $action      = isset($_POST['action']) ? trim($_POST['action']) : '';
 $cycle_id    = isset($_POST['cycle_id']) ? (int)$_POST['cycle_id'] : 0;
 $employee_id = get_current_employee_id();
@@ -41,6 +49,13 @@ if (!$cycle || $cycle['status'] !== 'open') {
 if (!$employee_id) {
     set_flash('error', 'No employee account linked. Contact admin.');
     header('Location: ' . $redirect);
+    exit;
+}
+
+$ordering_gate = can_employee_order($conn, $employee_id, $cycle_id);
+if (!$ordering_gate['can_order']) {
+    set_flash('error', $ordering_gate['reason']);
+    header('Location: dashboard.php');
     exit;
 }
 
@@ -82,10 +97,23 @@ if ($action === 'create') {
     $result = create_preorder($conn, $data);
 
     if ($result['success']) {
+        $create_after = array(
+            'preorder_id' => (int)$result['id'],
+            'order_code' => $result['order_code'],
+            'cycle_id' => (int)$cycle_id,
+            'employee_id' => (int)$employee_id,
+            'item_count' => count($items)
+        );
+
+        $create_context = array(
+            'action' => 'create',
+            'source' => 'employee_process_order'
+        );
+
         log_activity($conn, $user_id, get_current_user_name(),
             'Create', 'preorder',
             'Created pre-order ' . $result['order_code'] . ' with ' . count($items) . ' item(s)',
-            $result['id'], 'preorder');
+            $result['id'], 'preorder', null, $create_after, $create_context);
         set_flash('success', $result['message']);
         header('Location: dashboard.php');
         exit;
@@ -130,13 +158,32 @@ if ($action === 'update') {
         exit;
     }
 
+    $before_items = get_preorder_items($conn, $preorder_id);
+    $before_item_count = is_array($before_items) ? count($before_items) : 0;
+
     $result = update_preorder_items($conn, $preorder_id, $items);
 
     if ($result['success']) {
+        $update_before = array(
+            'status' => $order['status'],
+            'item_count' => $before_item_count
+        );
+
+        $update_after = array(
+            'status' => $order['status'],
+            'item_count' => count($items)
+        );
+
+        $update_context = array(
+            'action' => 'update',
+            'source' => 'employee_process_order',
+            'order_code' => $order['order_code']
+        );
+
         log_activity($conn, $user_id, get_current_user_name(),
             'Update', 'preorder',
             'Updated pre-order ' . $order['order_code'] . ': ' . $result['message'],
-            $preorder_id, 'preorder');
+            $preorder_id, 'preorder', $update_before, $update_after, $update_context);
         set_flash('success', 'Pre-order updated! ' . $result['message']);
         header('Location: dashboard.php');
         exit;

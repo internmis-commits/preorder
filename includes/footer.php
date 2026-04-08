@@ -12,13 +12,13 @@ $_tpl  = BASE_URL . '/startbootstrap-sb-admin-gh-pages';
                 </div><!-- /.container-fluid -->
             </main>
             <!-- ========== FOOTER ========== -->
-            <footer class="py-4 bg-light mt-auto">
+            <footer class="py-4 bg-light mt-auto preorder-app-footer">
                 <div class="container-fluid px-4">
-                    <div class="d-flex align-items-center justify-content-between small">
-                        <div class="text-muted">
+                    <div class="d-flex align-items-center justify-content-between small preorder-app-footer-inner">
+                        <div class="text-muted preorder-footer-left">
                             &copy; <?php echo date('Y'); ?> Burlington Industries &mdash; Pre-Order System v1.0
                         </div>
-                        <div class="text-muted">
+                        <div class="text-muted preorder-footer-right">
                             Built for Burlington Employees
                         </div>
                     </div>

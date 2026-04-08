@@ -15,10 +15,13 @@ $current_user  = get_current_user_name();
 $active_page   = 'canteen_dashboard';
 
 // --- Data ---
-$cycle = get_latest_cycle($conn);
+$selected_cycle_id = isset($_GET['cycle_id']) ? (int)$_GET['cycle_id'] : 0;
+$cycle = $selected_cycle_id > 0 ? get_cycle_by_id($conn, $selected_cycle_id) : get_latest_fulfillment_cycle($conn);
 $cycle_id = $cycle ? (int)$cycle['id'] : 0;
+$cycle_options = get_all_cycles($conn, 12);
 $stats = $cycle_id ? get_canteen_stats($conn, $cycle_id) : array('total_orders'=>0,'pending_release'=>0,'released_count'=>0,'total_items'=>0);
 $progress = $cycle_id ? get_fulfillment_progress($conn, $cycle_id) : array();
+$diagnostics = $cycle_id ? get_cycle_fulfillment_diagnostics($conn, $cycle_id) : array('total_orders'=>0,'pending_pricing_orders'=>0,'priced_orders'=>0,'submitted_orders'=>0,'delivered_orders'=>0,'fulfilled_orders'=>0,'closed_orders'=>0,'non_closed_orders'=>0,'actionable_orders'=>0,'fulfillment_rows'=>0,'released_rows'=>0);
 
 $pct_done = ($stats['total_orders'] > 0) ? round(($stats['released_count'] / $stats['total_orders']) * 100, 1) : 0;
 
@@ -38,6 +41,43 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
 <?php if (!$cycle): ?>
 <div class="alert alert-info"><i class="fas fa-info-circle me-1"></i> No cycles found in the system.</div>
 <?php else: ?>
+
+<div class="card mb-4">
+    <div class="card-body py-2">
+        <form method="get" class="row align-items-center">
+            <div class="col-md-4">
+                <select name="cycle_id" class="form-select form-select-sm">
+                    <?php foreach ($cycle_options as $option): ?>
+                    <option value="<?php echo (int)$option['id']; ?>"<?php echo ($cycle_id === (int)$option['id']) ? ' selected' : ''; ?>>
+                        <?php echo esc($option['cycle_code']); ?> (<?php echo esc($option['status']); ?>)
+                    </option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-md-8 text-end">
+                <button type="submit" class="btn btn-outline-primary btn-sm"><i class="fas fa-filter me-1"></i> Change Cycle</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<?php if ($diagnostics['actionable_orders'] <= 0 && $diagnostics['total_orders'] > 0): ?>
+<div class="alert alert-info">
+    <div class="fw-bold mb-1">No fulfillment-ready orders in this cycle.</div>
+    <div class="small">
+        Pending pricing: <?php echo $diagnostics['pending_pricing_orders']; ?> |
+        Priced: <?php echo $diagnostics['priced_orders']; ?> |
+        Submitted: <?php echo $diagnostics['submitted_orders']; ?> |
+        Delivered: <?php echo $diagnostics['delivered_orders']; ?> |
+        Fulfilled: <?php echo $diagnostics['fulfilled_orders']; ?>
+    </div>
+    <?php if ($cycle['status'] === CYCLE_COMPLETED && $diagnostics['non_closed_orders'] > 0): ?>
+    <div class="small mt-2">This cycle is completed while some pre-orders are still open, so canteen release/payment actions are blocked until an admin corrects the cycle state.</div>
+    <?php else: ?>
+    <div class="small mt-2">Canteen can only work with submitted, delivered, or fulfilled orders.</div>
+    <?php endif; ?>
+</div>
+<?php endif; ?>
 
 <!-- Status Cards -->
 <div class="row mb-4">
@@ -72,7 +112,7 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
                 </div>
             </div>
             <div class="card-footer d-flex align-items-center justify-content-between small">
-                <a href="fulfillment.php" class="text-dark text-decoration-none">Go to Fulfillment</a>
+                <a href="fulfillment.php?cycle_id=<?php echo (int)$cycle_id; ?>" class="text-dark text-decoration-none">Go to Fulfillment</a>
                 <i class="fas fa-arrow-right"></i>
             </div>
         </div>
@@ -169,7 +209,7 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
             </div>
             <div class="card-body">
                 <div class="d-grid gap-2">
-                    <a href="fulfillment.php" class="btn btn-primary">
+                    <a href="fulfillment.php?cycle_id=<?php echo (int)$cycle_id; ?>" class="btn btn-primary">
                         <i class="fas fa-clipboard-list me-1"></i> Open Fulfillment Queue
                     </a>
                 </div>

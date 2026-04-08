@@ -73,9 +73,10 @@ function get_all_cycles($conn, $limit = 0) {
  * @return array  Result with 'success', 'message', and optionally 'id', 'cycle_code'
  */
 function create_cycle($conn, $data) {
-    $code = generate_cycle_code($data['start_date']);
+    // generate_cycle_code now receives $conn to auto-resolve week collisions
+    $code = generate_cycle_code($data['start_date'], $conn);
 
-    // Check for duplicate cycle_code
+    // Check for duplicate cycle_code (safeguard for edge cases)
     $check = db_prepare_execute($conn, "SELECT id FROM po_cycles WHERE cycle_code = ?", 's', array($code));
     if ($check !== false) {
         $existing = db_fetch_one($check);
@@ -125,6 +126,84 @@ function create_cycle($conn, $data) {
 }
 
 /**
+ * Update an existing cycle's editable fields.
+ *
+ * @param mysqli $conn  Database connection
+ * @param int    $id    Cycle ID
+ * @param array  $data  cycle_code, start_date, end_date, cutoff_date, pricing_deadline, delivery_date, notes
+ * @return array
+ */
+function update_cycle($conn, $id, $data) {
+    $id = (int)$id;
+    if ($id <= 0) {
+        return array('success' => false, 'message' => 'Invalid cycle selected.');
+    }
+
+    $cycle = get_cycle_by_id($conn, $id);
+    if (!$cycle) {
+        return array('success' => false, 'message' => 'Cycle not found.');
+    }
+
+    $code = isset($data['cycle_code']) ? trim((string)$data['cycle_code']) : '';
+    if ($code === '') {
+        return array('success' => false, 'message' => 'Cycle code is required.');
+    }
+
+    $dup_stmt = db_prepare_execute(
+        $conn,
+        "SELECT id FROM po_cycles WHERE cycle_code = ? AND id <> ? LIMIT 1",
+        'si',
+        array($code, $id)
+    );
+    if ($dup_stmt !== false) {
+        $dup = db_fetch_one($dup_stmt);
+        mysqli_stmt_close($dup_stmt);
+        if ($dup) {
+            return array('success' => false, 'message' => 'Cycle code is already in use.');
+        }
+    }
+
+    $delivery_date = isset($data['delivery_date']) ? trim((string)$data['delivery_date']) : '';
+    if ($delivery_date === '') {
+        $delivery_date = null;
+    }
+
+    $notes = isset($data['notes']) ? trim((string)$data['notes']) : '';
+
+    $stmt = db_prepare_execute(
+        $conn,
+        "UPDATE po_cycles
+         SET cycle_code = ?,
+             start_date = ?,
+             end_date = ?,
+             cutoff_date = ?,
+             pricing_deadline = ?,
+             delivery_date = ?,
+             notes = ?,
+             date_updated = NOW()
+         WHERE id = ?",
+        'sssssssi',
+        array(
+            $code,
+            $data['start_date'],
+            $data['end_date'],
+            $data['cutoff_date'],
+            $data['pricing_deadline'],
+            $delivery_date,
+            $notes,
+            $id
+        )
+    );
+
+    if ($stmt === false) {
+        return array('success' => false, 'message' => 'Failed to update cycle.');
+    }
+
+    mysqli_stmt_close($stmt);
+    return array('success' => true, 'message' => 'Cycle updated successfully.');
+}
+
+/**
  * Update a cycle's status.
  *
  * @param mysqli $conn        Database connection
@@ -133,6 +212,15 @@ function create_cycle($conn, $data) {
  * @return bool
  */
 function update_cycle_status($conn, $id, $new_status) {
+    $current = get_cycle_by_id($conn, (int)$id);
+    if (!$current) {
+        return false;
+    }
+
+    if (!can_transition_cycle_status($current['status'], $new_status)) {
+        return false;
+    }
+
     $sql = "UPDATE po_cycles SET status = ?, date_updated = NOW() WHERE id = ?";
     $stmt = db_prepare_execute($conn, $sql, 'si', array($new_status, (int)$id));
     if ($stmt === false) {
@@ -150,10 +238,34 @@ function update_cycle_status($conn, $id, $new_status) {
  * @return array|null
  */
 function get_latest_cycle($conn) {
-    $sql = "SELECT * FROM po_cycles ORDER BY FIELD(status,'open','pricing','priced','submitted','delivered','closed','completed'), start_date DESC LIMIT 1";
+    $sql = "SELECT * FROM po_cycles ORDER BY FIELD(status,'open','closed','supplier_ordered','received','priced','actuals_encoded','pricing','submitted','delivered','completed'), start_date DESC LIMIT 1";
     $stmt = db_prepare_execute($conn, $sql, '', array());
     if ($stmt === false) return null;
     $row = db_fetch_one($stmt);
     mysqli_stmt_close($stmt);
     return $row;
+}
+
+/**
+ * Count preorders in a cycle that are not yet closed.
+ * Used to prevent completing a cycle while operational work is still pending.
+ *
+ * @param mysqli $conn
+ * @param int    $cycle_id
+ * @return int
+ */
+function count_cycle_non_closed_preorders($conn, $cycle_id) {
+    $stmt = db_prepare_execute(
+        $conn,
+        "SELECT COUNT(*) AS cnt FROM po_preorders WHERE cycle_id = ? AND status <> 'closed'",
+        'i',
+        array((int)$cycle_id)
+    );
+    if ($stmt === false) {
+        return 0;
+    }
+
+    $row = db_fetch_one($stmt);
+    mysqli_stmt_close($stmt);
+    return $row ? (int)$row['cnt'] : 0;
 }

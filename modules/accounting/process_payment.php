@@ -8,12 +8,20 @@ require_once dirname(__FILE__) . '/../../config/session.php';
 require_once dirname(__FILE__) . '/../../config/database.php';
 require_once dirname(__FILE__) . '/../../includes/auth_check.php';
 require_once dirname(__FILE__) . '/../../includes/functions.php';
-require_accounting();
+require_accounting_or_canteen();
 
 $redirect = 'payments/list.php';
 
 // Only accept POST requests
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Location: ' . $redirect);
+    exit;
+}
+
+// CSRF validation
+$csrf_token = isset($_POST['_csrf_token']) ? $_POST['_csrf_token'] : '';
+if (!validate_csrf_token($csrf_token)) {
+    set_flash('error', 'Invalid request token. Please try again.');
     header('Location: ' . $redirect);
     exit;
 }
@@ -77,17 +85,28 @@ if (!$preorder) {
     exit;
 }
 
-// Check overpayment
+$payment_guard = can_process_payment($conn, $preorder_id, $amount);
+if (!$payment_guard['success']) {
+    set_flash('error', $payment_guard['message']);
+    header('Location: ' . $redirect_with_cycle);
+    exit;
+}
+
+// FULL PAYMENT ONLY — override posted amount with actual outstanding balance.
+// This ensures no partial payments are possible regardless of what the form sends.
 $total_owed = (float)$preorder['total_amount'];
 $paid_sql = "SELECT COALESCE(SUM(amount), 0) AS total_paid FROM po_payments WHERE preorder_id = ?";
 $paid_stmt = db_prepare_execute($conn, $paid_sql, 'i', array($preorder_id));
 $paid_row = $paid_stmt ? db_fetch_one($paid_stmt) : null;
 if ($paid_stmt) { mysqli_stmt_close($paid_stmt); }
 $already_paid = $paid_row ? (float)$paid_row['total_paid'] : 0;
-$balance = $total_owed - $already_paid;
+$balance = round($total_owed - $already_paid, 2);
 
-if ($amount > $balance + 0.005) {
-    set_flash('error', 'Payment of ' . format_peso($amount) . ' exceeds outstanding balance of ' . format_peso($balance) . '.');
+// Enforce: pay exactly the full remaining balance
+$amount = $balance;
+
+if ($amount <= 0.005) {
+    set_flash('error', 'This order has no outstanding balance.');
     header('Location: ' . $redirect_with_cycle);
     exit;
 }
@@ -107,9 +126,21 @@ $result = record_payment($conn, $data);
 
 if ($result['success']) {
     set_flash('success', $result['message']);
-    log_activity($conn, $user_id, get_current_user_name(), 'Create', 'payment',
-        'Recorded payment ' . $result['payment_code'] . ' for ' . $preorder['employee_name'],
-        $preorder_id, 'po_payments');
+    $balance_after = $balance - $amount;
+    $normalized_after = ($balance_after > 0 ? $balance_after : 0);
+    $balance_delta = (float)$normalized_after - (float)$balance;
+    log_activity($conn, $user_id, get_current_user_name(), 'Payment Recorded', 'payment',
+        'Payment recorded for order ' . audit_format_value($preorder['order_code']) . "\n"
+        . 'Employee: ' . audit_format_value($preorder['employee_name']) . "\n"
+        . 'Payment Code: ' . audit_format_value($result['payment_code']) . "\n"
+        . 'Method: ' . audit_format_value($payment_method) . "\n"
+        . 'Amount: ' . audit_format_number($amount, 2) . "\n"
+        . 'Outstanding Balance: ' . audit_format_number($balance, 2) . ' -> ' . audit_format_number($normalized_after, 2)
+        . ' | ' . audit_format_number($balance_delta, 2),
+        $preorder_id, 'po_payments',
+        array('outstanding_balance' => $balance),
+        array('outstanding_balance' => $normalized_after),
+        array('payment_code' => $result['payment_code'], 'amount' => $amount, 'method' => $payment_method));
 } else {
     set_flash('error', $result['message']);
 }

@@ -17,6 +17,9 @@ $user_id     = get_current_user_id();
 
 // Active cycle
 $cycle = get_active_cycle($conn);
+$ordering_state = ($cycle && $employee_id)
+    ? can_employee_order($conn, $employee_id, (int)$cycle['id'])
+    : array('can_order' => false, 'blocked_by' => '', 'reason' => '', 'balance_amount' => 0, 'unpaid_total' => 0, 'cycle' => null, 'cutoff_passed' => false);
 
 // Employee's order for current cycle (if any)
 $current_order = null;
@@ -33,7 +36,8 @@ $balance = null;
 if ($employee_id) {
     $balance = get_employee_balance($conn, $employee_id);
 }
-$has_unpaid = ($balance && (float)$balance['balance'] > 0);
+$has_unpaid = ($balance && (((int)$balance['has_unpaid'] === 1) || (float)$balance['balance'] > 0.005))
+    || (!$ordering_state['can_order'] && in_array($ordering_state['blocked_by'], array('balance', 'debt')));
 
 // Recent orders (last 5)
 $recent_orders = array();
@@ -54,11 +58,18 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
 <!-- Flash Messages -->
 <?php echo render_flash_messages(); ?>
 
+<?php if ($cycle && !$ordering_state['can_order'] && in_array($ordering_state['blocked_by'], array('balance', 'debt', 'cutoff'))): ?>
+<div class="alert <?php echo in_array($ordering_state['blocked_by'], array('balance', 'debt')) ? 'alert-danger' : 'alert-warning'; ?> d-flex align-items-center">
+    <i class="fas <?php echo in_array($ordering_state['blocked_by'], array('balance', 'debt')) ? 'fa-ban' : 'fa-clock'; ?> me-2"></i>
+    <div><?php echo esc($ordering_state['reason']); ?></div>
+</div>
+<?php endif; ?>
+
 <!-- Page Heading -->
-<h1 class="mt-4">
+<h1 class="mt-4 page-title-clean">
     <i class="fas fa-tachometer-alt me-2"></i>Employee Dashboard
 </h1>
-<ol class="breadcrumb mb-4">
+<ol class="breadcrumb mb-4 breadcrumb-clean">
     <li class="breadcrumb-item active">Dashboard</li>
 </ol>
 
@@ -66,7 +77,7 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
 <div class="row">
     <!-- Current Cycle -->
     <div class="col-xl-3 col-md-6">
-        <div class="card border-start border-success border-4 mb-4">
+        <div class="card border-start border-success border-4 mb-4 dashboard-status-card">
             <div class="card-body">
                 <div class="d-flex align-items-center">
                     <div class="flex-shrink-0">
@@ -87,7 +98,7 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
     </div>
     <!-- Cutoff Date -->
     <div class="col-xl-3 col-md-6">
-        <div class="card border-start border-warning border-4 mb-4">
+        <div class="card border-start border-warning border-4 mb-4 dashboard-status-card">
             <div class="card-body">
                 <div class="d-flex align-items-center">
                     <div class="flex-shrink-0">
@@ -108,7 +119,7 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
     </div>
     <!-- Balance Status -->
     <div class="col-xl-3 col-md-6">
-        <div class="card border-start border-info border-4 mb-4">
+        <div class="card border-start border-info border-4 mb-4 dashboard-status-card">
             <div class="card-body">
                 <div class="d-flex align-items-center">
                     <div class="flex-shrink-0">
@@ -130,7 +141,7 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
     </div>
     <!-- My Order Status -->
     <div class="col-xl-3 col-md-6">
-        <div class="card border-start border-primary border-4 mb-4">
+        <div class="card border-start border-primary border-4 mb-4 dashboard-status-card">
             <div class="card-body">
                 <div class="d-flex align-items-center">
                     <div class="flex-shrink-0">
@@ -158,7 +169,7 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
     <div class="col-xl-8">
         <?php if ($current_order && !empty($order_items)): ?>
         <!-- Active Order Items Table -->
-        <div class="card mb-4">
+        <div class="card mb-4 dashboard-card">
             <div class="card-header d-flex justify-content-between align-items-center">
                 <div>
                     <i class="fas fa-shopping-basket me-1"></i>
@@ -214,21 +225,29 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
                 </div>
             </div>
         </div>
-        <?php elseif ($cycle && $cycle['status'] === 'open'): ?>
+        <?php elseif ($cycle && $cycle['status'] === 'open' && $ordering_state['can_order']): ?>
         <!-- No order yet, cycle is open -->
-        <div class="card mb-4">
+        <div class="card mb-4 dashboard-card dashboard-empty-state">
             <div class="card-body text-center py-5">
                 <i class="fas fa-shopping-basket fa-3x text-muted mb-3"></i>
                 <h5>You haven't placed an order for this cycle yet.</h5>
                 <p class="text-muted">Cycle <strong><?php echo esc($cycle['cycle_code']); ?></strong> is open. Place your pre-order before the cutoff.</p>
-                <a href="preorder_form.php" class="btn btn-primary btn-lg">
+                <a href="preorder_form.php" class="btn btn-primary btn-clean-primary">
                     <i class="fas fa-plus me-1"></i> Create Pre-Order
                 </a>
             </div>
         </div>
+        <?php elseif ($cycle && $cycle['status'] === 'open'): ?>
+        <div class="card mb-4 dashboard-card dashboard-empty-state border-danger">
+            <div class="card-body text-center py-5">
+                <i class="fas fa-ban fa-3x text-danger mb-3"></i>
+                <h5>Ordering Blocked</h5>
+                <p class="text-muted"><?php echo esc($ordering_state['reason']); ?></p>
+            </div>
+        </div>
         <?php else: ?>
         <!-- No active cycle -->
-        <div class="card mb-4">
+        <div class="card mb-4 dashboard-card dashboard-empty-state">
             <div class="card-body text-center py-5">
                 <i class="fas fa-calendar-times fa-3x text-muted mb-3"></i>
                 <h5>No Active Ordering Cycle</h5>
@@ -241,21 +260,29 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
     <!-- Quick Info Panel -->
     <div class="col-xl-4">
         <!-- Pre-Order Action -->
-        <?php if ($cycle && $cycle['status'] === 'open'): ?>
-        <div class="card mb-4 border-primary">
+        <?php if ($cycle && $cycle['status'] === 'open' && $ordering_state['can_order']): ?>
+        <div class="card mb-4 border-primary dashboard-card dashboard-action-card">
             <div class="card-body text-center py-4">
                 <i class="fas fa-cart-plus fa-3x text-primary mb-3"></i>
                 <h5>Pre-Ordering is Open!</h5>
                 <p class="text-muted small mb-3">Cutoff: <?php echo format_date($cycle['cutoff_date'], 'l, M d, Y'); ?></p>
-                <a href="preorder_form.php" class="btn btn-primary">
+                <a href="preorder_form.php" class="btn btn-primary btn-clean-primary">
                     <i class="fas fa-plus me-1"></i> <?php echo $current_order ? 'Edit Pre-Order' : 'Create Pre-Order'; ?>
                 </a>
+            </div>
+        </div>
+        <?php elseif ($cycle && $cycle['status'] === 'open'): ?>
+        <div class="card mb-4 border-danger dashboard-card dashboard-action-card">
+            <div class="card-body text-center py-4">
+                <i class="fas fa-lock fa-3x text-danger mb-3"></i>
+                <h5>Ordering Blocked</h5>
+                <p class="text-muted small mb-0"><?php echo esc($ordering_state['reason']); ?></p>
             </div>
         </div>
         <?php endif; ?>
 
         <!-- Recent Orders -->
-        <div class="card mb-4">
+        <div class="card mb-4 dashboard-card recent-orders-card">
             <div class="card-header">
                 <i class="fas fa-history me-1"></i> Recent Orders
             </div>
@@ -265,25 +292,39 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
                 <p class="mb-0 small">No order history yet.</p>
             </div>
             <?php else: ?>
-            <div class="list-group list-group-flush">
-                <?php foreach ($recent_orders as $ro): ?>
-                <a href="order_detail.php?id=<?php echo (int)$ro['id']; ?>" class="list-group-item list-group-item-action">
-                    <div class="d-flex justify-content-between align-items-center">
-                        <div>
-                            <div class="fw-bold small"><?php echo esc($ro['cycle_code']); ?></div>
-                            <small class="text-muted"><?php echo format_date($ro['start_date']); ?> – <?php echo format_date($ro['end_date']); ?></small>
-                        </div>
-                        <div class="text-end">
-                            <?php if ((float)$ro['total_amount'] > 0): ?>
-                                <div class="fw-bold"><?php echo format_peso($ro['total_amount']); ?></div>
-                            <?php else: ?>
-                                <div class="small text-muted"><em>No price yet</em></div>
-                            <?php endif; ?>
-                            <?php echo status_badge($ro['status']); ?>
-                        </div>
-                    </div>
-                </a>
-                <?php endforeach; ?>
+            <div class="table-responsive">
+                <table class="table table-hover mb-0 recent-orders-table">
+                    <thead>
+                        <tr>
+                            <th>Cycle</th>
+                            <th>Period</th>
+                            <th class="text-end">Amount</th>
+                            <th>Status</th>
+                            <th class="text-center">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php foreach ($recent_orders as $ro): ?>
+                        <tr>
+                            <td class="fw-semibold"><?php echo esc($ro['cycle_code']); ?></td>
+                            <td class="text-muted small"><?php echo format_date($ro['start_date']); ?> - <?php echo format_date($ro['end_date']); ?></td>
+                            <td class="text-end">
+                                <?php if ((float)$ro['total_amount'] > 0): ?>
+                                    <span class="fw-semibold"><?php echo format_peso($ro['total_amount']); ?></span>
+                                <?php else: ?>
+                                    <span class="small text-muted"><em>No price yet</em></span>
+                                <?php endif; ?>
+                            </td>
+                            <td><?php echo status_badge($ro['status']); ?></td>
+                            <td class="text-center">
+                                <a href="order_detail.php?id=<?php echo (int)$ro['id']; ?>" class="btn btn-sm btn-outline-primary">
+                                    <i class="fas fa-eye"></i>
+                                </a>
+                            </td>
+                        </tr>
+                        <?php endforeach; ?>
+                    </tbody>
+                </table>
             </div>
             <?php endif; ?>
             <div class="card-footer text-center">

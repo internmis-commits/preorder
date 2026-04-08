@@ -167,7 +167,7 @@ CREATE TABLE `po_items` (
 -- 6. po_cycles — Weekly ordering cycles
 -- ============================================================
 -- Controls the pre-order workflow timeline:
---   open → closed → pricing → priced → submitted → delivered → completed
+--   open → closed → supplier_ordered → received → priced → actuals_encoded → completed
 --
 -- Each cycle represents one week of pre-ordering.
 -- Only ONE cycle can be 'open' at a time (enforced by application).
@@ -181,7 +181,7 @@ CREATE TABLE `po_cycles` (
   `cutoff_date` datetime NOT NULL COMMENT 'When ordering closes',
   `pricing_deadline` datetime DEFAULT NULL COMMENT 'Deadline for admin to set prices',
   `delivery_date` date DEFAULT NULL COMMENT 'Expected supplier delivery',
-  `status` varchar(20) NOT NULL DEFAULT 'open' COMMENT 'open|closed|pricing|priced|submitted|delivered|completed',
+  `status` varchar(20) NOT NULL DEFAULT 'open' COMMENT 'open|closed|supplier_ordered|received|priced|actuals_encoded|completed',
   `notes` varchar(255) NOT NULL DEFAULT '',
   `created_by` int(11) DEFAULT NULL COMMENT 'FK po_users.id',
   `date_created` datetime NOT NULL,
@@ -340,12 +340,16 @@ CREATE TABLE `po_fulfillment` (
   `status` varchar(20) NOT NULL DEFAULT 'pending' COMMENT 'pending|released|partial',
   `released_by` int(11) DEFAULT NULL COMMENT 'FK po_users.id (canteen staff)',
   `release_date` datetime DEFAULT NULL,
+  `payment_status` varchar(20) NOT NULL DEFAULT 'pending' COMMENT 'pending|paid|debt',
+  `payment_date` datetime DEFAULT NULL,
+  `debt_amount` decimal(10,2) NOT NULL DEFAULT 0.00,
   `notes` varchar(255) NOT NULL DEFAULT '',
   `date_created` datetime NOT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_preorder` (`preorder_id`),
   KEY `idx_preorder_item` (`preorder_item_id`),
-  KEY `idx_status` (`status`)
+  KEY `idx_status` (`status`),
+  KEY `idx_payment_status` (`payment_status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8 COMMENT='Canteen fulfillment/release tracking';
 
 
@@ -410,6 +414,9 @@ CREATE TABLE `po_activity_log` (
   `reference_id` int(11) DEFAULT NULL COMMENT 'ID of affected record',
   `reference_type` varchar(50) DEFAULT NULL COMMENT 'preorder|cycle|item|payment|fulfillment',
   `ip_address` varchar(45) DEFAULT NULL,
+  `before_data` text DEFAULT NULL COMMENT 'Structured JSON of pre-change values',
+  `after_data` text DEFAULT NULL COMMENT 'Structured JSON of post-change values',
+  `context_data` text DEFAULT NULL COMMENT 'Structured JSON metadata context',
   `date_logged` datetime NOT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_user` (`user_id`),

@@ -186,3 +186,58 @@ function render_flash_messages() {
     }
     return $html;
 }
+
+// ============================================================
+// CSRF TOKEN HELPERS
+// ============================================================
+
+/**
+ * Generate (or retrieve) the session CSRF token.
+ * PHP 5.6 compatible — uses openssl_random_pseudo_bytes with mt_rand fallback.
+ *
+ * @return string  Token as hex string
+ */
+function generate_csrf_token() {
+    if (!isset($_SESSION['_csrf_token']) || empty($_SESSION['_csrf_token'])) {
+        if (function_exists('openssl_random_pseudo_bytes')) {
+            $_SESSION['_csrf_token'] = bin2hex(openssl_random_pseudo_bytes(32));
+        } else {
+            $_SESSION['_csrf_token'] = sha1(uniqid(mt_rand(), true) . session_id());
+        }
+    }
+    return $_SESSION['_csrf_token'];
+}
+
+/**
+ * Validate a CSRF token submitted with a form.
+ * Uses hash_equals for timing-safe comparison (PHP 5.6+).
+ *
+ * @param string $token  Token from POST data
+ * @return bool
+ */
+function validate_csrf_token($token) {
+    if (!isset($_SESSION['_csrf_token']) || empty($_SESSION['_csrf_token'])) {
+        return false;
+    }
+    return is_string($token) && hash_equals($_SESSION['_csrf_token'], $token);
+}
+
+/**
+ * Output a hidden CSRF token input field for use inside HTML forms.
+ *
+ * @return string  HTML <input> element as string
+ */
+function csrf_token_field() {
+    return '<input type="hidden" name="_csrf_token" value="' . htmlspecialchars(generate_csrf_token(), ENT_QUOTES, 'UTF-8') . '">';
+}
+
+/**
+ * Regenerate the CSRF token (call after login or privilege change).
+ */
+function regenerate_csrf_token() {
+    if (function_exists('openssl_random_pseudo_bytes')) {
+        $_SESSION['_csrf_token'] = bin2hex(openssl_random_pseudo_bytes(32));
+    } else {
+        $_SESSION['_csrf_token'] = sha1(uniqid(mt_rand(), true) . session_id());
+    }
+}

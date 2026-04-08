@@ -67,7 +67,7 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
                 </div>
             </div>
             <div class="card-footer d-flex align-items-center justify-content-between">
-                <a class="small text-dark stretched-link" href="prices/set_prices.php">Set Prices</a>
+                <span class="small">Pricing is managed by Accounting</span>
                 <div class="small text-dark"><i class="fas fa-angle-right"></i></div>
             </div>
         </div>
@@ -143,17 +143,15 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
                 <div class="text-center text-muted py-4">
                     <i class="fas fa-calendar-plus fa-3x mb-3 d-block opacity-50"></i>
                     <p class="mb-2">No active cycle.</p>
-                    <a href="cycles/list.php" class="btn btn-primary btn-sm">
-                        <i class="fas fa-plus me-1"></i> Create Cycle
-                    </a>
+                    <span class="badge bg-secondary">Cycle management is handled by Accounting</span>
                 </div>
                 <?php endif; ?>
             </div>
             <?php if ($cycle): ?>
             <div class="card-footer">
-                <a href="cycles/list.php" class="btn btn-sm btn-outline-primary">
-                    <i class="fas fa-cog me-1"></i> Manage Cycles
-                </a>
+                <span class="small text-muted">
+                    <i class="fas fa-info-circle me-1"></i>Cycle transitions are managed by Accounting.
+                </span>
             </div>
             <?php endif; ?>
         </div>

@@ -1,0 +1,16 @@
+# Database credentials (production secrets)
+config/db_credentials.php
+
+# Reports generated at runtime
+reports/*.json
+reports/*.txt
+reports/db_backups/
+
+# Local database dumps / exports
+grocery_pos_db (3).sql
+
+# IDE / OS files
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

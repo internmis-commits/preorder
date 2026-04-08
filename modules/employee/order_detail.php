@@ -168,7 +168,7 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
                 <?php if (!$has_pricing): ?>
                 <div class="mt-3 text-muted small">
                     <i class="fas fa-info-circle me-1"></i>
-                    Prices will be assigned by Admin after the ordering cutoff.
+                    Prices will be assigned by Accounting after the ordering cutoff.
                 </div>
                 <?php endif; ?>
             </div>

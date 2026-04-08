@@ -56,6 +56,14 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
     <li class="breadcrumb-item active">Supplier Orders</li>
 </ol>
 
+<?php if ($selected_cycle_id > 0): ?>
+<div class="mb-3 text-end">
+    <a href="reports/supplier_order_summary.php?cycle_id=<?php echo (int)$selected_cycle_id; ?>" class="btn btn-outline-primary btn-sm">
+        <i class="fas fa-chart-bar me-1"></i> View Supplier Order Summary
+    </a>
+</div>
+<?php endif; ?>
+
 <?php echo render_flash_messages(); ?>
 
 <!-- Cycle Selector -->
@@ -157,6 +165,7 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
                 foreach ($existing_orders as $so) { if ($so['status'] !== 'draft') { $all_draft = false; break; } }
                 if ($all_draft): ?>
             <form method="post" action="process_supplier_order.php" class="d-inline">
+                <?php echo csrf_token_field(); ?>
                 <input type="hidden" name="action" value="submit_all">
                 <input type="hidden" name="cycle_id" value="<?php echo $selected_cycle_id; ?>">
                 <button type="submit" class="btn btn-success"><i class="fas fa-paper-plane me-1"></i> Submit to Suppliers</button>
@@ -165,6 +174,44 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
         </div>
     </div>
 </div>
+
+<?php
+// --- Receive Supplier Orders (shown for each submitted order) ---
+if (!empty($existing_orders)):
+    $submitted_orders = array();
+    foreach ($existing_orders as $so) {
+        if ($so['status'] === SO_SUBMITTED) { $submitted_orders[] = $so; }
+    }
+    if (!empty($submitted_orders)):
+?>
+<div class="card mb-4 border-success">
+    <div class="card-header bg-success text-white">
+        <i class="fas fa-truck-ramp-box me-1"></i> Receive Supplier Orders
+    </div>
+    <div class="card-body">
+        <p class="text-muted small mb-3">Mark each supplier order as received once the goods have arrived.</p>
+        <?php foreach ($submitted_orders as $so): ?>
+        <div class="d-flex justify-content-between align-items-center border rounded p-3 mb-2">
+            <div>
+                <strong class="me-2"><?php echo esc($so['supplier_name']); ?></strong>
+                <span class="badge bg-secondary me-2"><?php echo esc($so['order_code']); ?></span>
+                <span class="text-muted small">Total: <?php echo format_peso($so['total_amount']); ?></span>
+            </div>
+            <form method="post" action="process_supplier_order.php" class="d-inline"
+                  onsubmit="return confirm('Mark order <?php echo esc($so['order_code']); ?> as received?');">
+                <?php echo csrf_token_field(); ?>
+                <input type="hidden" name="action" value="receive">
+                <input type="hidden" name="supplier_order_id" value="<?php echo (int)$so['id']; ?>">
+                <input type="hidden" name="cycle_id" value="<?php echo $selected_cycle_id; ?>">
+                <button type="submit" class="btn btn-success btn-sm">
+                    <i class="fas fa-box-open me-1"></i> Mark as Received
+                </button>
+            </form>
+        </div>
+        <?php endforeach; ?>
+    </div>
+</div>
+<?php endif; endif; ?>
 <?php endif; ?>
 
 <!-- Generate Order Modal -->
@@ -176,6 +223,7 @@ require_once dirname(__FILE__) . '/../../includes/sidebar.php';
                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
             </div>
             <form method="post" action="process_supplier_order.php">
+                <?php echo csrf_token_field(); ?>
                 <input type="hidden" name="action" value="generate">
                 <input type="hidden" name="cycle_id" value="<?php echo $selected_cycle_id; ?>">
                 <div class="modal-body">
